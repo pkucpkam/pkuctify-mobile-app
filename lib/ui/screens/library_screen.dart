@@ -125,7 +125,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
 
     if (library.importing) return;
-    final path = await FilePicker.platform.getDirectoryPath(
+    final path = await FilePicker.getDirectoryPath(
       dialogTitle: 'Chọn thư mục nhạc',
     );
     if (path == null) return; // người dùng bấm huỷ
