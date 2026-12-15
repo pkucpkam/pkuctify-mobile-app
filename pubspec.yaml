@@ -1,0 +1,27 @@
+name: pkuctify
+description: "Trình nghe nhạc offline gọn nhẹ, không quảng cáo."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # Phát nhạc (ExoPlayer trên Android, giải mã phần cứng)
+  just_audio: ^0.10.4
+  # Phát nền + nút điều khiển trên thanh thông báo / màn hình khóa
+  just_audio_background: ^0.0.1-beta.17
+  # Xin quyền đọc nhạc
+  permission_handler: ^12.0.1
+  # Lưu bài đang nghe dở + danh sách bài đã thích
+  shared_preferences: ^2.5.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true

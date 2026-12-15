@@ -1,0 +1,251 @@
+import 'package:flutter/material.dart';
+
+import '../../app_scope.dart';
+import '../../data/media_library.dart';
+import '../../theme/app_theme.dart';
+import '../navigation.dart';
+import '../widgets/artwork.dart';
+import '../widgets/buttons.dart';
+import '../widgets/tiles.dart';
+
+enum _Filter { songs, albums, artists }
+
+extension on _Filter {
+  String get label => switch (this) {
+        _Filter.songs => 'Bài hát',
+        _Filter.albums => 'Album',
+        _Filter.artists => 'Nghệ sĩ',
+      };
+}
+
+class LibraryScreen extends StatefulWidget {
+  const LibraryScreen({super.key});
+
+  @override
+  State<LibraryScreen> createState() => _LibraryScreenState();
+}
+
+class _LibraryScreenState extends State<LibraryScreen> {
+  _Filter? _filter;
+
+  @override
+  Widget build(BuildContext context) {
+    final scope = AppScope.of(context);
+    final library = scope.library;
+    final player = scope.player;
+    final padding = MediaQuery.paddingOf(context);
+
+    return ListenableBuilder(
+      listenable: Listenable.merge([library, player]),
+      builder: (context, _) {
+        return CustomScrollView(
+          slivers: [
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  AppSpacing.lg,
+                  padding.top + AppSpacing.md,
+                  AppSpacing.sm,
+                  AppSpacing.sm,
+                ),
+                child: Row(
+                  children: [
+                    const CircleAvatar(
+                      radius: 16,
+                      backgroundColor: AppColors.accent,
+                      child: Text(
+                        'P',
+                        style: TextStyle(
+                          color: Colors.black,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.md),
+                    const Expanded(
+                      child: Text('Thư viện', style: AppText.display),
+                    ),
+                    IconButton(
+                      tooltip: 'Quét lại thư viện',
+                      onPressed: () => library.load(),
+                      icon: const Icon(Icons.refresh),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            SliverToBoxAdapter(child: _filterBar()),
+            ..._content(context, library),
+            SliverToBoxAdapter(
+              child: SizedBox(height: padding.bottom + AppSpacing.xl),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _filterBar() {
+    return SizedBox(
+      height: 52,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+        children: [
+          if (_filter != null)
+            Padding(
+              padding: const EdgeInsets.only(right: AppSpacing.sm),
+              child: Center(
+                child: Material(
+                  color: AppColors.surfaceHigher,
+                  shape: const CircleBorder(),
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: () => setState(() => _filter = null),
+                    child: const SizedBox.square(
+                      dimension: 34,
+                      child: Icon(Icons.close, size: 18),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          for (final f in _Filter.values)
+            if (_filter == null || _filter == f)
+              Padding(
+                padding: const EdgeInsets.only(right: AppSpacing.sm),
+                child: Center(
+                  child: PillChip(
+                    label: f.label,
+                    selected: _filter == f,
+                    onTap: () =>
+                        setState(() => _filter = _filter == f ? null : f),
+                  ),
+                ),
+              ),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _content(BuildContext context, MediaLibrary library) {
+    final player = AppScope.of(context).player;
+
+    Widget albumRow(int i) {
+      final album = library.albums[i];
+      return CollectionRow(
+        leading: Artwork(albumId: album.id, size: 56),
+        title: album.title,
+        subtitle: 'Album • ${album.artist}',
+        onTap: () => openAlbum(context, album),
+      );
+    }
+
+    Widget artistRow(int i) {
+      final artist = library.artists[i];
+      return CollectionRow(
+        leading: Artwork(
+          albumId: artist.artworkAlbumId,
+          size: 56,
+          circle: true,
+        ),
+        title: artist.name,
+        subtitle: 'Nghệ sĩ • ${artist.songs.length} bài',
+        onTap: () => openArtist(context, artist),
+      );
+    }
+
+    switch (_filter) {
+      case null:
+        final albumCount = library.albums.length;
+        return [
+          SliverList.builder(
+            itemCount: 2 + albumCount + library.artists.length,
+            itemBuilder: (context, i) {
+              if (i == 0) {
+                return CollectionRow(
+                  leading: const LikedArtwork(size: 56),
+                  title: 'Bài hát đã thích',
+                  subtitle: 'Danh sách phát • ${library.likedSongs.length} bài',
+                  onTap: () => openLiked(context),
+                );
+              }
+              if (i == 1) {
+                return CollectionRow(
+                  leading: const IconArtwork(
+                    size: 56,
+                    icon: Icons.library_music,
+                  ),
+                  title: 'Tất cả bài hát',
+                  subtitle: 'Danh sách phát • ${library.songs.length} bài',
+                  onTap: () => openAllSongs(context),
+                );
+              }
+              final k = i - 2;
+              return k < albumCount ? albumRow(k) : artistRow(k - albumCount);
+            },
+          ),
+        ];
+      case _Filter.songs:
+        final songs = library.songs;
+        final currentId = player.current?.id;
+        return [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.lg,
+                AppSpacing.xs,
+                AppSpacing.lg,
+                AppSpacing.sm,
+              ),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: PillButton(
+                  label: 'Phát ngẫu nhiên',
+                  icon: Icons.shuffle,
+                  onPressed: songs.isEmpty
+                      ? null
+                      : () => player.playSongs(
+                            songs,
+                            queueId: 'all',
+                            title: 'Tất cả bài hát',
+                            shuffle: true,
+                          ),
+                ),
+              ),
+            ),
+          ),
+          SliverList.builder(
+            itemCount: songs.length,
+            itemBuilder: (context, i) {
+              final song = songs[i];
+              return SongTile(
+                song: song,
+                isCurrent: song.id == currentId,
+                onTap: () => player.playSongs(
+                  songs,
+                  index: i,
+                  queueId: 'all',
+                  title: 'Tất cả bài hát',
+                ),
+              );
+            },
+          ),
+        ];
+      case _Filter.albums:
+        return [
+          SliverList.builder(
+            itemCount: library.albums.length,
+            itemBuilder: (context, i) => albumRow(i),
+          ),
+        ];
+      case _Filter.artists:
+        return [
+          SliverList.builder(
+            itemCount: library.artists.length,
+            itemBuilder: (context, i) => artistRow(i),
+          ),
+        ];
+    }
+  }
+}
