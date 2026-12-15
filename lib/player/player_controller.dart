@@ -111,7 +111,8 @@ class PlayerController extends ChangeNotifier {
           artist: song.artist,
           album: song.album,
           duration: song.duration,
-          artUri: Uri.parse(
+          // Bài từ thư mục tự thêm không có ảnh bìa trong MediaStore.
+          artUri: song.albumId <= 0 ? null : Uri.parse(
             'content://media/external/audio/albumart/${song.albumId}',
           ),
         ),

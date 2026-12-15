@@ -11,6 +11,7 @@ class Song {
     required this.duration,
     required this.dateAdded,
     required this.uri,
+    this.source = '',
   });
 
   factory Song.fromMap(Map<Object?, Object?> map) {
@@ -33,8 +34,23 @@ class Song {
       duration: Duration(milliseconds: number(map['duration'])),
       dateAdded: number(map['dateAdded']),
       uri: map['uri']! as String,
+      source: text(map['source'], ''),
     );
   }
+
+  /// Dạng lưu xuống file JSON, khớp với [Song.fromMap].
+  Map<String, Object?> toMap() => {
+        'id': id,
+        'title': title,
+        'artist': artist,
+        'album': album,
+        'albumId': albumId,
+        'track': track,
+        'duration': duration.inMilliseconds,
+        'dateAdded': dateAdded,
+        'uri': uri,
+        'source': source,
+      };
 
   final int id;
   final String title;
@@ -45,6 +61,9 @@ class Song {
   final Duration duration;
   final int dateAdded;
   final String uri;
+
+  /// Thư mục đã thêm bài này vào (rỗng nếu bài lấy từ MediaStore).
+  final String source;
 
   /// Tính một lần, dùng cho mọi lần tìm kiếm.
   late final String searchKey = normalizeText('$title $artist $album');

@@ -1,5 +1,9 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -31,6 +35,16 @@ class MediaLibrary extends ChangeNotifier {
   Map<int, Album> _albumById = const {};
   Map<String, Artist> _artistByName = const {};
   Set<int> _favorites = {};
+
+  /// Bài lấy từ MediaStore, và bài đã thêm từ thư mục người dùng chọn.
+  List<Song> _mediaSongs = const [];
+  List<Song> _imported = const [];
+  List<String> _importFolders = const [];
+
+  /// Đang quét một thư mục (dùng để chặn bấm đúp).
+  bool importing = false;
+
+  List<String> get importFolders => _importFolders;
 
   bool _busy = false;
 
@@ -65,7 +79,9 @@ class MediaLibrary extends ChangeNotifier {
         final list = [
           for (final item in raw) Song.fromMap(item! as Map<Object?, Object?>),
         ];
-        _index(list);
+        _mediaSongs = list;
+        await _readImported();
+        _index([..._mediaSongs, ..._imported]);
         _status = LibraryStatus.ready;
       }
     } on PlatformException catch (e) {
@@ -90,6 +106,89 @@ class MediaLibrary extends ChangeNotifier {
     return state.isPermanentlyDenied
         ? LibraryStatus.permanentlyDenied
         : LibraryStatus.denied;
+  }
+
+  // ------------------------------------------------- Thêm nhạc từ thư mục
+
+  /// Quét một thư mục do người dùng chọn, rồi lưu kết quả xuống file.
+  /// Quét lại đúng thư mục đó sẽ thay thế kết quả cũ của nó.
+  /// Trả về số bài tìm thấy.
+  Future<int> importFolder(String folderPath) async {
+    importing = true;
+    notifyListeners();
+    try {
+      final raw = await _channel.invokeListMethod<Object?>(
+            'scanFolder',
+            {'path': folderPath},
+          ) ??
+          const [];
+      final fresh = [
+        for (final item in raw) Song.fromMap(item! as Map<Object?, Object?>),
+      ];
+
+      _imported = [
+        for (final s in _imported)
+          if (s.source != folderPath) s,
+        ...fresh,
+      ];
+      if (!_importFolders.contains(folderPath)) {
+        _importFolders = [..._importFolders, folderPath];
+      }
+      await _writeImported();
+      _index([..._mediaSongs, ..._imported]);
+      return fresh.length;
+    } finally {
+      importing = false;
+      notifyListeners();
+    }
+  }
+
+  /// Gỡ một thư mục đã thêm: bỏ các bài của nó khỏi thư viện.
+  Future<void> removeImportFolder(String folderPath) async {
+    _imported = [
+      for (final s in _imported)
+        if (s.source != folderPath) s,
+    ];
+    _importFolders = [
+      for (final f in _importFolders)
+        if (f != folderPath) f,
+    ];
+    await _writeImported();
+    _index([..._mediaSongs, ..._imported]);
+    notifyListeners();
+  }
+
+  Future<File> _cacheFile() async {
+    final dir = await getApplicationSupportDirectory();
+    return File('${dir.path}/imported_library.json');
+  }
+
+  /// Đọc danh sách đã thêm. Lỗi đọc thì bỏ qua, app vẫn chạy với MediaStore.
+  Future<void> _readImported() async {
+    try {
+      final file = await _cacheFile();
+      if (!await file.exists()) return;
+      final data = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      _importFolders = [
+        for (final f in (data['folders'] as List?) ?? const []) f as String,
+      ];
+      _imported = [
+        for (final m in (data['songs'] as List?) ?? const [])
+          Song.fromMap(Map<Object?, Object?>.from(m as Map)),
+      ];
+    } catch (e) {
+      debugPrint('Không đọc được thư viện đã thêm: $e');
+    }
+  }
+
+  Future<void> _writeImported() async {
+    final file = await _cacheFile();
+    await file.writeAsString(
+      jsonEncode({
+        'folders': _importFolders,
+        'songs': [for (final s in _imported) s.toMap()],
+      }),
+    );
   }
 
   void _index(List<Song> list) {

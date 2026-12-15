@@ -1,3 +1,4 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../../app_scope.dart';
@@ -70,6 +71,26 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       onPressed: () => library.load(),
                       icon: const Icon(Icons.refresh),
                     ),
+                    PopupMenuButton<String>(
+                      tooltip: 'Thư mục nhạc',
+                      icon: const Icon(Icons.more_vert),
+                      color: AppColors.surfaceHigh,
+                      onSelected: (value) => _onMenu(context, library, value),
+                      itemBuilder: (_) => [
+                        const PopupMenuItem(
+                          value: 'add',
+                          child: Text('Thêm thư mục nhạc', style: AppText.body),
+                        ),
+                        for (final folder in library.importFolders)
+                          PopupMenuItem(
+                            value: 'remove:$folder',
+                            child: Text(
+                              'Gỡ: ${_folderName(folder)}',
+                              style: AppText.body,
+                            ),
+                          ),
+                      ],
+                    ),
                   ],
                 ),
               ),
@@ -83,6 +104,64 @@ class _LibraryScreenState extends State<LibraryScreen> {
         );
       },
     );
+  }
+
+  static String _folderName(String path) =>
+      path.split(RegExp(r'[\\/]')).where((p) => p.isNotEmpty).last;
+
+  Future<void> _onMenu(
+    BuildContext context,
+    MediaLibrary library,
+    String value,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+
+    if (value.startsWith('remove:')) {
+      await library.removeImportFolder(value.substring('remove:'.length));
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Đã gỡ thư mục khỏi thư viện')),
+      );
+      return;
+    }
+
+    if (library.importing) return;
+    final path = await FilePicker.platform.getDirectoryPath(
+      dialogTitle: 'Chọn thư mục nhạc',
+    );
+    if (path == null) return; // người dùng bấm huỷ
+
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('Đang quét thư mục...'),
+          duration: Duration(seconds: 30),
+        ),
+      );
+    try {
+      final count = await library.importFolder(path);
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              count == 0
+                  ? 'Không tìm thấy bài nhạc nào trong thư mục này'
+                  : 'Đã thêm $count bài hát',
+            ),
+          ),
+        );
+    } catch (_) {
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Không đọc được thư mục này. Thử chọn thư mục trong bộ nhớ trong.',
+            ),
+          ),
+        );
+    }
   }
 
   Widget _filterBar() {

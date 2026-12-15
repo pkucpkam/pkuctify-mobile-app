@@ -3,6 +3,7 @@ package com.pkucpkam.pkuctify
 import android.content.ContentUris
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -13,6 +14,7 @@ import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.concurrent.Executors
 
 /**
@@ -20,6 +22,7 @@ import java.util.concurrent.Executors
  *
  * Kênh "pkuctify/media" đọc thẳng MediaStore thay vì dùng plugin bên thứ ba:
  *  - getSongs   : danh sách bài hát (MediaStore đã index sẵn, không quét file)
+ *  - scanFolder : quét đệ quy một thư mục do người dùng chọn, đọc metadata
  *  - getArtwork : ảnh bìa album đã thu nhỏ về đúng cỡ cần, nén JPEG
  *  - sdkInt     : phiên bản Android, để chọn đúng quyền cần xin
  * Mọi truy vấn chạy trên luồng nền, trả kết quả về luồng chính.
@@ -52,6 +55,22 @@ class MainActivity : AudioServiceActivity() {
                         }
                     }
 
+                    "scanFolder" -> {
+                        val path = call.argument<String>("path")
+                        if (path == null) {
+                            result.error("BAD_ARGS", "Thiếu đường dẫn thư mục", null)
+                        } else {
+                            worker.execute {
+                                try {
+                                    val songs = scanFolder(path)
+                                    mainHandler.post { result.success(songs) }
+                                } catch (e: Exception) {
+                                    mainHandler.post { result.error("SCAN_FAILED", e.message, null) }
+                                }
+                            }
+                        }
+                    }
+
                     "getArtwork" -> {
                         val albumId = call.argument<Number>("albumId")?.toLong()
                         val size = call.argument<Number>("size")?.toInt() ?: 240
@@ -73,6 +92,73 @@ class MainActivity : AudioServiceActivity() {
                 }
             }
     }
+
+    private val audioExtensions = setOf("mp3", "m4a", "flac", "ogg", "opus", "wav", "aac")
+
+    /** Quét đệ quy một thư mục, đọc metadata từng file. Bỏ qua file ẩn và file hỏng. */
+    private fun scanFolder(rootPath: String): List<Map<String, Any?>> {
+        val root = File(rootPath)
+        if (!root.isDirectory) throw IllegalArgumentException("Không đọc được thư mục")
+
+        val songs = ArrayList<Map<String, Any?>>()
+        val retriever = MediaMetadataRetriever()
+        try {
+            root.walkTopDown()
+                .onEnter { dir -> !dir.name.startsWith(".") }
+                .filter { file ->
+                    file.isFile && !file.name.startsWith(".") &&
+                        file.extension.lowercase() in audioExtensions
+                }
+                .forEach { file ->
+                    try {
+                        retriever.setDataSource(file.absolutePath)
+                        val durationMs = retriever
+                            .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                            ?.toLongOrNull() ?: 0L
+                        if (durationMs < MIN_DURATION_MS.toLong()) return@forEach
+
+                        val title = retriever
+                            .extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                            ?.takeIf { it.isNotBlank() } ?: file.nameWithoutExtension
+                        val artist = retriever
+                            .extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                            ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
+                            ?: ""
+                        val album = retriever
+                            .extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM) ?: ""
+                        val track = retriever
+                            .extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)
+                            ?.substringBefore('/')?.trim()?.toIntOrNull() ?: 0
+
+                        songs.add(
+                            mapOf(
+                                "id" to stableId(file.absolutePath),
+                                "title" to title,
+                                "artist" to artist,
+                                "album" to album,
+                                // File không có album trong MediaStore: tự tạo id ÂM
+                                // để không trùng id thật. Dart sẽ không xin ảnh bìa cho id âm.
+                                "albumId" to -(stableId("$album|$artist") + 1),
+                                "track" to track,
+                                "duration" to durationMs,
+                                "dateAdded" to file.lastModified() / 1000,
+                                "uri" to Uri.fromFile(file).toString(),
+                                "source" to rootPath,
+                            )
+                        )
+                    } catch (e: Exception) {
+                        // File hỏng hoặc không đọc được: bỏ qua, không làm hỏng cả lần quét.
+                    }
+                }
+        } finally {
+            retriever.release()
+        }
+        return songs
+    }
+
+    /** Id ổn định giữa các lần chạy, dương, bắt đầu từ 1e9 để không đụng id MediaStore. */
+    private fun stableId(text: String): Long =
+        (text.hashCode().toLong() and 0x7fffffffL) + 1_000_000_000L
 
     private fun querySongs(): List<Map<String, Any?>> {
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
