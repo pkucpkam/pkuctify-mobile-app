@@ -200,8 +200,36 @@ class YouTubeLibrary extends ChangeNotifier {
 
     final tracks = <Song>[];
     final seen = <String>{};
-    await for (final v in _client.playlists.getVideos(meta.id)) {
-      if (seen.add(v.id.value)) tracks.add(_songFromVideo(v, now));
+    try {
+      await for (final v in _client.playlists.getVideos(meta.id)) {
+        if (seen.add(v.id.value)) tracks.add(_songFromVideo(v, now));
+      }
+    } catch (e) {
+      if (_isNetworkError(e)) rethrow;
+      debugPrint('youtube_explode không đọc được playlist: $e');
+    }
+
+    // YouTube đã đổi trang playlist sang dạng "lockupViewModel", bản
+    // youtube_explode_dart hiện tại đọc ra 0 bài mà không báo lỗi. Khi đó tự
+    // đọc qua API nội bộ của YouTube (hiểu cả dạng cũ lẫn mới).
+    if (tracks.isEmpty) {
+      for (final item in await _browsePlaylist(meta.id.value)) {
+        if (seen.add(item.videoId)) {
+          tracks.add(_song(
+            videoId: item.videoId,
+            title: item.title,
+            author: item.author.isEmpty ? meta.author : item.author,
+            duration: item.duration,
+            now: now,
+          ));
+        }
+      }
+    }
+    if (tracks.isEmpty) {
+      throw StateError(
+        'Không đọc được bài nào trong playlist này. Kiểm tra playlist có để '
+        'Công khai / Không công khai không.',
+      );
     }
 
     final id = meta.id.value;
@@ -286,23 +314,219 @@ class YouTubeLibrary extends ChangeNotifier {
     await _commit();
   }
 
-  static Song _songFromVideo(Video v, int now) {
-    final videoId = v.id.value;
+  static Song _songFromVideo(Video v, int now) => _song(
+        videoId: v.id.value,
+        title: v.title,
+        author: v.author,
+        duration: v.duration,
+        now: now,
+        artUrl: v.thumbnails.mediumResUrl,
+      );
+
+  static Song _song({
+    required String videoId,
+    required String title,
+    required String author,
+    required Duration? duration,
+    required int now,
+    String? artUrl,
+  }) {
     final id = youTubeSongId(videoId);
     return Song(
       id: id,
-      title: v.title,
+      title: title,
       // Kênh tự sinh của YouTube Music có đuôi " - Topic".
-      artist: v.author.replaceFirst(RegExp(r' - Topic$'), ''),
+      artist: author.replaceFirst(RegExp(r' - Topic$'), ''),
       album: 'YouTube',
       // Chỉ dùng để sinh màu nền, không trỏ tới album nào trong máy.
       albumId: id,
       track: 0,
-      duration: v.duration ?? Duration.zero,
+      duration: duration ?? Duration.zero,
       dateAdded: now ~/ 1000,
       uri: '${Song.youTubeScheme}$videoId',
       source: 'youtube',
-      artUrl: v.thumbnails.mediumResUrl,
+      artUrl: artUrl ?? 'https://i.ytimg.com/vi/$videoId/mqdefault.jpg',
+    );
+  }
+
+  // ------------------------------------- Đọc playlist qua API nội bộ
+
+  static const _webClient = {
+    'clientName': 'WEB',
+    'clientVersion': '2.20251201.01.00',
+    // Tiếng Anh để nhận ra "[Private video]" / "[Deleted video]".
+    'hl': 'en',
+    'gl': 'US',
+  };
+
+  /// Đọc toàn bộ bài của playlist bằng endpoint `browse` (giống trình duyệt),
+  /// lần theo các trang tiếp (continuation) tới hết.
+  Future<List<_PlaylistItem>> _browsePlaylist(String listId) async {
+    final items = <_PlaylistItem>[];
+    var body = <String, Object?>{
+      'context': {'client': _webClient},
+      'browseId': 'VL$listId',
+    };
+
+    // Tối đa 60 trang (~6000 bài), tránh lặp vô hạn nếu YouTube trả về lạ.
+    for (var page = 0; page < 60; page++) {
+      final res = await httpClient.post(
+        Uri.parse('https://www.youtube.com/youtubei/v1/browse?prettyPrint=false'),
+        headers: const {
+          'Content-Type': 'application/json',
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+              'AppleWebKit/537.36 (KHTML, like Gecko) '
+              'Chrome/131.0.0.0 Safari/537.36',
+          'X-YouTube-Client-Name': '1',
+          'X-YouTube-Client-Version': '2.20251201.01.00',
+          'Origin': 'https://www.youtube.com',
+        },
+        body: jsonEncode(body),
+      );
+      if (res.statusCode != 200) {
+        throw http.ClientException(
+          'YouTube trả về lỗi ${res.statusCode}',
+          res.request?.url,
+        );
+      }
+
+      final before = items.length;
+      String? next;
+      _walk(jsonDecode(utf8.decode(res.bodyBytes)), (key, value) {
+        switch (key) {
+          case 'playlistVideoRenderer' || 'playlistPanelVideoRenderer':
+            final item = _fromClassic(value);
+            if (item != null) items.add(item);
+          case 'lockupViewModel':
+            final item = _fromLockup(value);
+            if (item != null) items.add(item);
+          case 'continuationItemRenderer':
+            _walk(value, (k, v) {
+              if (k == 'continuationCommand' && v['token'] is String) {
+                next = v['token'] as String;
+              }
+            });
+        }
+      });
+
+      final token = next;
+      if (token == null || items.length == before) break;
+      body = {
+        'context': {'client': _webClient},
+        'continuation': token,
+      };
+    }
+    return items;
+  }
+
+  /// Dạng cũ: playlistVideoRenderer.
+  static _PlaylistItem? _fromClassic(Map<String, dynamic> r) {
+    final id = r['videoId'];
+    if (id is! String) return null;
+    if (r['isPlayable'] == false) return null;
+    final title = _text(r['title']);
+    if (title == null || _isHidden(title)) return null;
+    final seconds = int.tryParse('${r['lengthSeconds'] ?? ''}');
+    return _PlaylistItem(
+      id,
+      title,
+      _text(r['shortBylineText']) ?? _text(r['longBylineText']) ?? '',
+      seconds == null
+          ? _parseClock(_text(r['lengthText']))
+          : Duration(seconds: seconds),
+    );
+  }
+
+  /// Dạng mới: lockupViewModel (contentId / metadata.lockupMetadataViewModel).
+  static _PlaylistItem? _fromLockup(Map<String, dynamic> r) {
+    if (r['contentType'] != 'LOCKUP_CONTENT_TYPE_VIDEO') return null;
+    final id = r['contentId'];
+    if (id is! String) return null;
+    final meta = _at(r, ['metadata', 'lockupMetadataViewModel']);
+    final title = _text(_at(meta, ['title']));
+    if (title == null || _isHidden(title)) return null;
+
+    // Dòng phụ đầu tiên thường là tên kênh, các dòng sau là lượt xem / ngày.
+    final author = _text(_at(meta, [
+          'metadata',
+          'contentMetadataViewModel',
+          'metadataRows',
+          0,
+          'metadataParts',
+          0,
+          'text',
+        ])) ??
+        '';
+
+    // Thời lượng nằm ở nhãn góc ảnh, ví dụ "3:45".
+    Duration? duration;
+    _walk(r['contentImage'], (k, v) {
+      if (duration == null && k == 'thumbnailBadgeViewModel') {
+        duration = _parseClock(_text(v['text']));
+      }
+    });
+
+    return _PlaylistItem(id, title, author, duration);
+  }
+
+  static bool _isHidden(String title) =>
+      title == '[Private video]' || title == '[Deleted video]';
+
+  /// Duyệt mọi Map lồng nhau, gọi [visit] với (khoá, giá trị Map).
+  static void _walk(
+    Object? node,
+    void Function(String key, Map<String, dynamic> value) visit,
+  ) {
+    if (node is Map<String, dynamic>) {
+      node.forEach((key, value) {
+        if (value is Map<String, dynamic>) visit(key, value);
+        _walk(value, visit);
+      });
+    } else if (node is List) {
+      for (final e in node) {
+        _walk(e, visit);
+      }
+    }
+  }
+
+  static Object? _at(Object? node, List<Object> path) {
+    var current = node;
+    for (final key in path) {
+      if (key is String && current is Map) {
+        current = current[key];
+      } else if (key is int && current is List && key < current.length) {
+        current = current[key];
+      } else {
+        return null;
+      }
+    }
+    return current;
+  }
+
+  /// Chữ trong các dạng YouTube hay dùng: "abc", {simpleText}, {content},
+  /// {runs: [{text}]}.
+  static String? _text(Object? node) {
+    if (node is String) return node.isEmpty ? null : node;
+    if (node is! Map) return null;
+    final direct = node['simpleText'] ?? node['content'];
+    if (direct is String && direct.isNotEmpty) return direct;
+    final runs = node['runs'];
+    if (runs is List) {
+      final text = runs.map((r) => r is Map ? r['text'] ?? '' : '').join();
+      if (text.isNotEmpty) return text;
+    }
+    return null;
+  }
+
+  /// "3:45" / "1:02:45" -> Duration.
+  static Duration? _parseClock(String? text) {
+    if (text == null) return null;
+    final match = RegExp(r'^(?:(\d+):)?(\d{1,2}):(\d{2})$').firstMatch(text.trim());
+    if (match == null) return null;
+    return Duration(
+      hours: int.tryParse(match[1] ?? '0') ?? 0,
+      minutes: int.parse(match[2]!),
+      seconds: int.parse(match[3]!),
     );
   }
 
@@ -599,6 +823,15 @@ class YouTubeLibrary extends ChangeNotifier {
 }
 
 class _Cancelled implements Exception {}
+
+class _PlaylistItem {
+  const _PlaylistItem(this.videoId, this.title, this.author, this.duration);
+
+  final String videoId;
+  final String title;
+  final String author;
+  final Duration? duration;
+}
 
 class _ResolvedStream {
   _ResolvedStream(this.info, this.expires);
