@@ -19,6 +19,7 @@
         android:label="Pkuctify"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:usesCleartextTraffic="true">
         <!-- usesCleartextTraffic: just_audio phát luồng YouTube qua một proxy
              cục bộ http://127.0.0.1 trong app. Kết nối ra ngoài vẫn là HTTPS. -->

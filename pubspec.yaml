@@ -25,6 +25,8 @@ dependencies:
   youtube_explode_dart: ^3.1.0
   # Tải luồng audio YouTube theo từng đoạn (Range) để tua được
   http: ^1.2.2
+  # Xem log của youtube_explode khi chạy bản debug
+  logging: ^1.2.0
 
 dev_dependencies:
   flutter_test:

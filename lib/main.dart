@@ -1,6 +1,8 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:just_audio_background/just_audio_background.dart';
+import 'package:logging/logging.dart';
 
 import 'app.dart';
 import 'data/media_library.dart';
@@ -10,6 +12,17 @@ import 'ui/widgets/artwork.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Bản debug: in cảnh báo của youtube_explode (client bị chặn, bị 403,
+  // đòi xác minh bot...) để biết vì sao một bài không phát được.
+  if (kDebugMode) {
+    Logger.root.level = Level.WARNING;
+    Logger.root.onRecord.listen((r) {
+      final msg = r.message.split('\n').first;
+      debugPrint('[${r.loggerName}] '
+          '${msg.length > 300 ? msg.substring(0, 300) : msg}');
+    });
+  }
 
   await JustAudioBackground.init(
     androidNotificationChannelId: 'com.pkucpkam.pkuctify.playback',
