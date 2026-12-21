@@ -67,9 +67,20 @@ flutter build apk --release --split-per-abi
   được khoảng 25–50 bài YouTube đang đề xuất. Link `watch?v=...&list=...` thêm
   cả danh sách; muốn thêm một bài thì xoá phần `&list=...`.
 - **Khi phát online:** app để youtube_explode tải luồng vào bộ đệm tạm, vừa tải
-  vừa phát. Client nào bị YouTube chặn thì tự thử client khác (mặc định →
-  androidVr → ios → tv). Lỗi thì app hiện lý do thật (403, YouTube đòi xác minh
-  bot...).
+  vừa phát (mở một bài mất khoảng 1–3 giây). Lỗi thì app hiện lý do thật (403,
+  YouTube đòi xác minh bot...).
+  - Client chính là `visionos` (giống yt-dlp): có luồng audio-only m4a, không
+    cần giải JS hay PO token, nhưng phải gửi kèm visitorData + cookie của trang
+    xem video. Hỏng thì thử `androidSdkless` rồi `ios`; client nào chạy được
+    thì các bài sau thử nó trước.
+  - Không dùng client web / tv: luồng audio-only của chúng không còn URL
+    (YouTube chỉ phát qua SABR). `androidSdkless` / `ios` bị 403 với MV của
+    hãng đĩa (VEVO, HYBE...) vì đòi PO token. (Thử 12/2026.)
+  - YouTube lại chặn kiểu mới: xem `_DEFAULT_CLIENTS` và `INNERTUBE_CLIENTS`
+    trong `yt_dlp/extractor/youtube/_video.py` / `_base.py` của yt-dlp để biết
+    client nào đang dùng được, rồi sửa `_clientSets` trong
+    `lib/data/youtube_library.dart`. Bản debug in cảnh báo của youtube_explode
+    ra logcat (`[YoutubeExplode...]`) để biết client nào hỏng và vì sao.
 - Dùng [`youtube_explode_dart`](https://pub.dev/packages/youtube_explode_dart).
   Khi YouTube đổi cách hoạt động mà phát không được nữa, thường chỉ cần nâng
   phiên bản gói này lên.

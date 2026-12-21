@@ -606,15 +606,60 @@ class YouTubeLibrary extends ChangeNotifier {
 
   // ------------------------------------------------------- Luồng audio
 
-  /// Các bộ client YouTube thử lần lượt. null = để thư viện tự chọn
-  /// (androidSdkless, hỏng thì tv). YouTube hay chặn từng client một thời
-  /// gian, nên client này không trả dữ liệu thì thử client khác.
-  static final List<List<YoutubeApiClient>?> _clientSets = [
-    null,
-    [YoutubeApiClient.androidVr],
-    [YoutubeApiClient.ios],
-    [YoutubeApiClient.tv],
+  /// Các client YouTube thử lần lượt (tình hình 12/2026, theo yt-dlp):
+  ///
+  /// 1. visionos: luồng audio-only AAC, không cần giải JS hay PO token.
+  ///    Phải gửi kèm visitorData + cookie của trang xem video, không thì
+  ///    YouTube đòi "xác minh không phải bot".
+  /// 2. androidSdkless / ios: dự phòng. MV của hãng đĩa (VEVO, HYBE...) thì
+  ///    hai client này hay bị 403 vì đòi PO token.
+  ///
+  /// Không dùng web / tv: luồng audio-only của web và tv thường không còn
+  /// URL (YouTube chỉ cho phát qua SABR); tv_samsung thì phải giải chữ ký
+  /// bằng JS mà giải xong vẫn bị 403 (thử 12/2026).
+  static final List<({List<YoutubeApiClient> clients, bool watchPage})>
+      _clientSets = [
+    (clients: [_visionOs], watchPage: true),
+    (clients: [YoutubeApiClient.androidSdkless], watchPage: false),
+    (clients: [YoutubeApiClient.ios], watchPage: false),
   ];
+
+  static const _visionOsAgent = 'Mozilla/5.0 (Macintosh; Intel Mac OS X '
+      '15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 '
+      'Safari/605.1.15';
+
+  /// Theo `INNERTUBE_CLIENTS['visionos']` của yt-dlp.
+  static const _visionOs = YoutubeApiClient(
+    {
+      'context': {
+        'client': {
+          'clientName': 'VISIONOS',
+          'clientVersion': '1.02',
+          'deviceMake': 'Apple',
+          'deviceModel': 'RealityDevice17,1',
+          'userAgent': _visionOsAgent,
+          'osName': 'visionOS',
+          'osVersion': '26.5.23O471',
+          'hl': 'en',
+          'timeZone': 'UTC',
+          'utcOffsetMinutes': 0,
+        },
+      },
+      'contentCheckOk': true,
+      'racyCheckOk': true,
+    },
+    'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+    headers: {
+      'User-Agent': _visionOsAgent,
+      'X-YouTube-Client-Name': '101',
+      'X-YouTube-Client-Version': '1.02',
+    },
+  );
+
+  /// Bộ client đã mở được luồng gần nhất: bài sau thử nó trước. Bài trong
+  /// cùng playlist thường bị chặn giống nhau, khỏi tốn ~5 giây thử lại
+  /// client hỏng cho từng bài.
+  int _preferredClientSet = 0;
 
   /// Lỗi gần nhất khi mở luồng, để báo cho người dùng.
   Object? lastStreamError;
@@ -625,22 +670,31 @@ class YouTubeLibrary extends ChangeNotifier {
   /// của từng client, tự lấy URL mới khi bị 403), app không tự gọi URL.
   Future<_AudioHandle> _openAudio(String videoId) async {
     Object? lastError;
-    for (var i = 0; i < _clientSets.length; i++) {
-      final clients = _clientSets[i];
+    final order = [
+      _preferredClientSet,
+      for (var i = 0; i < _clientSets.length; i++)
+        if (i != _preferredClientSet) i,
+    ];
+    final watch = Stopwatch()..start();
+    for (final i in order) {
+      final set = _clientSets[i];
       StreamIterator<List<int>>? iterator;
       try {
-        final manifest = await _client.videos.streamsClient
-            .getManifest(videoId, ytClients: clients);
-        final audio = manifest.audioOnly;
-        if (audio.isEmpty) throw StateError('Không có luồng audio');
-        // Ưu tiên AAC (m4a): Android giải mã phần cứng, đỡ pin hơn Opus.
-        final aac = audio.where((s) => s.container == StreamContainer.mp4);
-        final info = (aac.isNotEmpty ? aac : audio).withHighestBitrate();
+        final manifest = await _client.videos.streamsClient.getManifest(
+          videoId,
+          ytClients: set.clients,
+          requireWatchPage: set.watchPage,
+        );
+        final info = _pickAudio(manifest);
+        if (info == null) throw StateError('Không có luồng audio');
 
         iterator = StreamIterator(_client.videos.streamsClient.get(info));
         final hasData =
             await iterator.moveNext().timeout(const Duration(seconds: 15));
         if (!hasData) throw StateError('Luồng audio rỗng');
+        _preferredClientSet = i;
+        debugPrint('Mở luồng $videoId bằng bộ client #$i (itag ${info.tag}) '
+            'mất ${watch.elapsedMilliseconds} ms');
         return _AudioHandle(info, iterator, iterator.current);
       } catch (e) {
         await iterator?.cancel();
@@ -651,6 +705,19 @@ class YouTubeLibrary extends ChangeNotifier {
     }
     throw lastError ?? StateError('Không mở được luồng audio');
   }
+
+  /// Ưu tiên AAC (m4a): Android giải mã phần cứng, đỡ pin hơn Opus.
+  /// Bỏ các luồng không có URL (YouTube chỉ cho phát qua SABR).
+  static AudioStreamInfo? _pickAudio(StreamManifest manifest) {
+    final audio =
+        manifest.audioOnly.where((s) => s.url.host.isNotEmpty).toList();
+    if (audio.isEmpty) return null;
+    final aac = audio.where((s) => s.container == StreamContainer.mp4);
+    return (aac.isNotEmpty ? aac : audio).withHighestBitrate();
+  }
+
+  static String _extensionOf(AudioStreamInfo info) =>
+      info.container == StreamContainer.mp4 ? 'm4a' : 'webm';
 
   // ---------------------------------------------------- Bộ đệm khi phát
 
@@ -701,7 +768,7 @@ class YouTubeLibrary extends ChangeNotifier {
       file,
       handle.info.size.totalBytes,
       handle.info.codec.mimeType,
-      handle.info.container == StreamContainer.mp4 ? 'm4a' : 'webm',
+      _extensionOf(handle.info),
     );
     _cache[videoId] = entry;
     unawaited(entry._fill(handle).catchError((Object e) {
@@ -922,7 +989,7 @@ class YouTubeLibrary extends ChangeNotifier {
     final handle = await _openAudio(id);
     final info = handle.info;
     final total = info.size.totalBytes;
-    final ext = info.container == StreamContainer.mp4 ? 'm4a' : 'webm';
+    final ext = _extensionOf(info);
     final part = File('${dir.path}/$id.part');
     final out = await part.open(mode: FileMode.write);
 
