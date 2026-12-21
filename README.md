@@ -1,6 +1,7 @@
 # Pkuctify
 
-Trình nghe nhạc offline cho Android: gọn nhẹ, không quảng cáo, không cần mạng.
+Trình nghe nhạc cho Android: gọn nhẹ, không quảng cáo. Nhạc trong máy nghe
+hoàn toàn offline; khi có mạng thì nghe thêm được playlist YouTube.
 Giao diện tối, nhấn màu xanh lá.
 
 ## Chạy lần đầu
@@ -34,6 +35,41 @@ flutter build apk --release --split-per-abi
 - Màn đang phát: tua, trước/sau, ngẫu nhiên, lặp lại (tất cả / một bài), thích.
 - Phát nền, có nút điều khiển trên thanh thông báo, màn hình khóa và tai nghe.
 - Nhớ bài đang nghe dở và vị trí để mở lại là nghe tiếp.
+- Nhạc YouTube: dán link video lẻ hoặc playlist (cả YouTube Music) bằng nút 🔗
+  ở Thư viện. Xem mục dưới.
+
+## Nhạc YouTube
+
+- **Thêm:** Thư viện → nút 🔗 → dán link. Nếu vừa copy link thì app điền sẵn.
+  Link playlist tạo thành một danh sách. Link video lẻ được gom vào
+  "Bài lẻ từ YouTube".
+- **Đồng bộ:** mở playlist → ⋮ → *Làm mới từ YouTube* để lấy bài mới thêm hoặc
+  bỏ bài đã xoá. Nhấn giữ một bài để gỡ nó khỏi danh sách.
+- **Lưu gì:** chỉ lưu video ID, tên, kênh và link ảnh vào
+  `youtube_library.json`. URL luồng audio hết hạn sau vài giờ nên lấy lúc sắp
+  phát từng bài, không lấy trước cho cả hàng đợi.
+- **Tải về nghe offline:** mở playlist → ⋮ → *Tải cả danh sách* (hoặc nhấn
+  giữ một bài → *Tải về*). App tải lần lượt từng bài ra file `.m4a` (AAC, giữ
+  nguyên chất lượng gốc, khoảng 3–4 MB một bài) kèm ảnh bìa. Bài đã tải có dấu
+  ✓ và phát từ file, không tốn mạng. Tải dở thì bấm lại để tải tiếp các bài
+  còn thiếu.
+  - File nằm ở `Android/data/com.pkucpkam.pkuctify/files/youtube/<videoId>.m4a`.
+    Không cần quyền ghi bộ nhớ, nhưng **gỡ app là mất**, và app nghe nhạc khác
+    không thấy các file này.
+  - Gỡ playlist hoặc gỡ bài thì bản tải của bài không còn ở playlist nào khác
+    cũng bị xoá. Muốn giữ bài nhưng xoá file: ⋮ → *Xoá bản đã tải*.
+- **Offline:** danh sách và tên bài vẫn hiện. Hàng đợi trộn (ví dụ "Bài hát đã
+  thích") tự bỏ qua bài YouTube **chưa tải** và chỉ phát những bài có sẵn trong máy. Bài YouTube lỗi
+  (bị xoá, chặn vùng) thì tự chuyển bài; lỗi liền 3 bài thì dừng và báo kiểm
+  tra mạng.
+- **Giới hạn:** playlist phải để *Công khai* hoặc *Không công khai*. Riêng tư,
+  "Video đã thích" và "Xem sau" không đọc được. Mix/Radio (`list=RD...`) chỉ
+  lấy video đang mở.
+- Dùng [`youtube_explode_dart`](https://pub.dev/packages/youtube_explode_dart).
+  Khi YouTube đổi cách hoạt động mà phát không được nữa, thường chỉ cần nâng
+  phiên bản gói này lên.
+- Lấy luồng audio trực tiếp như vậy là trái điều khoản của YouTube. Chỉ dùng cho
+  máy cá nhân, đừng đưa bản có tính năng này lên Play Store.
 
 ## Cách app tiết kiệm pin
 
@@ -47,7 +83,8 @@ flutter build apk --release --split-per-abi
 | Lưu trạng thái | Chỉ lưu khi tạm dừng hoặc khi app vào nền, không có timer |
 | Hàng đợi | Tối đa 300 bài, nạp dần (lazy), khôi phục với `preload: false` |
 | Giao diện | Không có animation chạy liên tục, nền đen OLED, font hệ thống |
-| Mạng | Không khai báo quyền INTERNET, không SDK analytics hay quảng cáo |
+| Mạng | Không SDK analytics hay quảng cáo. Chỉ dùng mạng cho nhạc YouTube; bộ đọc YouTube chỉ được tạo khi bạn thật sự dùng tới |
+| Nhạc YouTube | Ưu tiên luồng AAC/m4a (Android giải mã phần cứng); lấy URL từng bài lúc sắp phát; tải theo Range để tua mà không phải tải lại cả bài |
 
 Máy Xiaomi/Oppo/Vivo hay tự tắt app chạy nền. Nếu nhạc tự dừng sau một lúc, vào
 **Cài đặt → Pin → Pkuctify → Không hạn chế**.
@@ -58,8 +95,9 @@ Máy Xiaomi/Oppo/Vivo hay tự tắt app chạy nền. Nếu nhạc tự dừng 
 lib/
   main.dart, app.dart, app_scope.dart
   theme/app_theme.dart        # design tokens: màu, spacing, bo góc, chữ
-  data/                       # models, MediaLibrary, ArtworkCache
+  data/                       # models, MediaLibrary, YouTubeLibrary, ArtworkCache
   player/player_controller.dart
+  player/youtube_audio_source.dart   # luồng YouTube, lấy URL lúc cần
   ui/shell.dart               # 3 tab + mini player + bottom bar
   ui/screens/                 # home, search, library, collection, now playing
   ui/widgets/                 # artwork, buttons, tiles, shelves, mini player, seek bar

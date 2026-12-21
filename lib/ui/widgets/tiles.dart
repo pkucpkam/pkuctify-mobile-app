@@ -32,10 +32,16 @@ class SongTile extends StatelessWidget {
     required this.onTap,
     this.isCurrent = false,
     this.leadingNumber,
+    this.onLongPress,
+    this.status,
   });
 
   final Song song;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+
+  /// Biểu tượng nhỏ cuối dòng (ví dụ trạng thái tải về).
+  final Widget? status;
   final bool isCurrent;
 
   /// Nếu có: hiện số thứ tự thay cho ảnh bìa (dùng trong trang album).
@@ -48,6 +54,7 @@ class SongTile extends StatelessWidget {
 
     return InkWell(
       onTap: onTap,
+      onLongPress: onLongPress,
       child: Padding(
         padding: const EdgeInsets.symmetric(
           horizontal: AppSpacing.lg,
@@ -56,7 +63,7 @@ class SongTile extends StatelessWidget {
         child: Row(
           children: [
             if (number == null)
-              Artwork(albumId: song.albumId, size: 48)
+              Artwork.song(song, size: 48)
             else
               SizedBox(
                 width: 28,
@@ -90,6 +97,11 @@ class SongTile extends StatelessWidget {
                 ],
               ),
             ),
+            if (status != null)
+              Padding(
+                padding: const EdgeInsets.only(left: AppSpacing.sm),
+                child: status,
+              ),
             if (isCurrent)
               const Padding(
                 padding: EdgeInsets.only(left: AppSpacing.sm),

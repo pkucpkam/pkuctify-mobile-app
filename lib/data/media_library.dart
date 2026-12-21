@@ -12,7 +12,7 @@ import 'models.dart';
 
 enum LibraryStatus { idle, loading, denied, permanentlyDenied, ready, error }
 
-/// Thư viện nhạc trong máy.
+/// Thư viện nhạc trong máy (nhạc YouTube nằm riêng ở YouTubeLibrary).
 ///
 /// Không tự quét file: đọc thẳng MediaStore của Android (cơ sở dữ liệu nhạc
 /// mà hệ điều hành đã index sẵn), nên mở app gần như tức thì và không tốn
@@ -48,7 +48,12 @@ class MediaLibrary extends ChangeNotifier {
 
   bool _busy = false;
 
-  Song? songById(int id) => _songById[id];
+  /// Bài từ nguồn khác (YouTube), để "Bài hát đã thích" và việc khôi phục
+  /// hàng đợi thấy được cả chúng. Gán trong main().
+  Iterable<Song> Function() extraSongs = () => const [];
+  Song? Function(int id) extraSongById = (_) => null;
+
+  Song? songById(int id) => _songById[id] ?? extraSongById(id);
   Album? albumById(int id) => _albumById[id];
   Artist? artistByName(String name) => _artistByName[name];
 
@@ -255,7 +260,7 @@ class MediaLibrary extends ChangeNotifier {
         .toList();
     if (tokens.isEmpty) return const [];
     final result = <Song>[];
-    for (final s in songs) {
+    for (final s in [...songs, ...extraSongs()]) {
       if (tokens.every(s.searchKey.contains)) {
         result.add(s);
         if (result.length >= limit) break;
@@ -286,8 +291,12 @@ class MediaLibrary extends ChangeNotifier {
 
   bool isFavorite(int songId) => _favorites.contains(songId);
 
-  List<Song> get likedSongs =>
-      [for (final s in songs) if (_favorites.contains(s.id)) s];
+  List<Song> get likedSongs => [
+        for (final s in songs)
+          if (_favorites.contains(s.id)) s,
+        for (final s in extraSongs())
+          if (_favorites.contains(s.id)) s,
+      ];
 
   Future<void> toggleFavorite(int songId) async {
     if (!_favorites.remove(songId)) _favorites.add(songId);

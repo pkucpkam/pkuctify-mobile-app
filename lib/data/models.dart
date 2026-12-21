@@ -12,7 +12,11 @@ class Song {
     required this.dateAdded,
     required this.uri,
     this.source = '',
+    this.artUrl,
   });
+
+  /// Tiền tố của [uri] cho bài YouTube: `yt:<videoId>`.
+  static const youTubeScheme = 'yt:';
 
   factory Song.fromMap(Map<Object?, Object?> map) {
     String text(Object? value, String fallback) {
@@ -35,6 +39,7 @@ class Song {
       dateAdded: number(map['dateAdded']),
       uri: map['uri']! as String,
       source: text(map['source'], ''),
+      artUrl: map['artUrl'] as String?,
     );
   }
 
@@ -50,6 +55,7 @@ class Song {
         'dateAdded': dateAdded,
         'uri': uri,
         'source': source,
+        if (artUrl != null) 'artUrl': artUrl,
       };
 
   final int id;
@@ -62,8 +68,18 @@ class Song {
   final int dateAdded;
   final String uri;
 
-  /// Thư mục đã thêm bài này vào (rỗng nếu bài lấy từ MediaStore).
+  /// Thư mục đã thêm bài này vào (rỗng nếu bài lấy từ MediaStore,
+  /// 'youtube' nếu là bài YouTube).
   final String source;
+
+  /// Ảnh bìa dạng URL (bài YouTube). Bài trong máy dùng ảnh theo [albumId].
+  final String? artUrl;
+
+  /// Bài phát qua mạng từ YouTube (cần internet).
+  bool get isYouTube => uri.startsWith(youTubeScheme);
+
+  /// ID video YouTube, chỉ có nghĩa khi [isYouTube].
+  String get videoId => uri.substring(youTubeScheme.length);
 
   /// Tính một lần, dùng cho mọi lần tìm kiếm.
   late final String searchKey = normalizeText('$title $artist $album');

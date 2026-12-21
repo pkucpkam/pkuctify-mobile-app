@@ -8,6 +8,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/media_library.dart';
 import '../data/models.dart';
+import '../data/youtube_library.dart';
+import 'youtube_audio_source.dart';
 
 /// Bọc [AudioPlayer]: hàng đợi, phát/tạm dừng, ngẫu nhiên, lặp lại,
 /// và lưu lại bài đang nghe dở.
@@ -15,11 +17,18 @@ import '../data/models.dart';
 /// Chỉ notifyListeners khi đổi bài / đổi trạng thái phát, KHÔNG notify theo
 /// vị trí phát. Thanh tiến trình tự cập nhật riêng (xem PositionBuilder).
 class PlayerController extends ChangeNotifier {
-  PlayerController(this._library) {
+  PlayerController(this._library, this._youtube) {
     _init();
   }
 
   final MediaLibrary _library;
+  final YouTubeLibrary _youtube;
+
+  /// Thông báo ngắn cho người dùng (mất mạng, bài lỗi...). Gán trong app.dart.
+  void Function(String message) onNotice = (_) {};
+
+  /// Chống nhảy bài liên tục khi mất mạng giữa chừng.
+  int _skipStreak = 0;
   final AudioPlayer player = AudioPlayer();
   final List<StreamSubscription<Object?>> _subs = [];
 
@@ -89,8 +98,13 @@ class PlayerController extends ChangeNotifier {
         }
       }))
       ..add(player.playbackEventStream.listen(
-        (_) {},
-        onError: (Object e, StackTrace st) => debugPrint('Lỗi phát nhạc: $e'),
+        (event) {
+          if (event.processingState == ProcessingState.ready) _skipStreak = 0;
+        },
+        onError: (Object e, StackTrace st) {
+          debugPrint('Lỗi phát nhạc: $e');
+          _onTrackError();
+        },
       ));
 
     _library.addListener(_onLibraryChanged);
@@ -103,7 +117,50 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
-  AudioSource _sourceFor(Song song) => AudioSource.uri(
+  /// Bài YouTube không phát được (video bị xoá / chặn vùng / mất mạng):
+  /// báo rồi chuyển bài kế, nhưng dừng hẳn nếu lỗi liền mấy bài (thường là
+  /// do mất mạng, nhảy tiếp chỉ tốn pin).
+  Future<void> _onTrackError() async {
+    final song = current;
+    if (song == null || !_needsNetwork(song)) return;
+    _skipStreak++;
+    if (_skipStreak >= 3 || !player.hasNext) {
+      _skipStreak = 0;
+      await player.pause();
+      onNotice('Không phát được nhạc YouTube. Kiểm tra kết nối mạng.');
+      return;
+    }
+    onNotice('Bỏ qua "${song.title}" (không phát được)');
+    await player.seekToNext();
+    unawaited(player.play());
+  }
+
+  AudioSource _sourceFor(Song song) {
+    if (!song.isYouTube) return _localSource(song);
+
+    final art = _youtube.artFileFor(song);
+    final tag = MediaItem(
+      id: '${song.id}',
+      title: song.title,
+      artist: song.artist,
+      album: song.album,
+      duration: song.duration == Duration.zero ? null : song.duration,
+      artUri: art != null
+          ? Uri.file(art)
+          : (song.artUrl == null ? null : Uri.parse(song.artUrl!)),
+    );
+
+    // Đã tải về: phát file trong máy, không cần mạng.
+    final file = _youtube.audioFileFor(song);
+    if (file != null) return AudioSource.file(file, tag: tag);
+
+    return YouTubeAudioSource(videoId: song.videoId, youtube: _youtube, tag: tag);
+  }
+
+  /// Bài cần mạng mới phát được: bài YouTube chưa tải về.
+  bool _needsNetwork(Song s) => s.isYouTube && !_youtube.isDownloaded(s);
+
+  AudioSource _localSource(Song song) => AudioSource.uri(
         Uri.parse(song.uri),
         tag: MediaItem(
           id: '${song.id}',
@@ -127,6 +184,25 @@ class PlayerController extends ChangeNotifier {
     bool shuffle = false,
   }) async {
     if (songs.isEmpty) return;
+
+    // Hàng đợi có bài YouTube chưa tải mà đang offline: bỏ các bài đó đi,
+    // chỉ phát bài có sẵn trong máy. Không còn bài nào thì báo và thôi.
+    if (songs.any(_needsNetwork) && !await YouTubeLibrary.isOnline()) {
+      final picked = songs[index.clamp(0, songs.length - 1)];
+      final local = [for (final s in songs) if (!_needsNetwork(s)) s];
+      if (local.isEmpty) {
+        onNotice('Đang offline: tải bài về trước để nghe không cần mạng');
+        return;
+      }
+      onNotice(
+        'Đang offline: bỏ qua ${songs.length - local.length} bài chưa tải về',
+      );
+      final keep = local.indexOf(picked);
+      songs = local;
+      index = keep < 0 ? 0 : keep;
+    }
+    _skipStreak = 0;
+
     var start = index.clamp(0, songs.length - 1);
     if (shuffle) start = Random().nextInt(songs.length);
 

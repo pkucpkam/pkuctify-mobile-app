@@ -3,15 +3,17 @@ import 'package:flutter/material.dart';
 import '../../app_scope.dart';
 import '../../data/media_library.dart';
 import '../../data/models.dart';
+import '../../data/youtube_library.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/format.dart';
 import '../widgets/artwork.dart';
 import '../widgets/buttons.dart';
 import '../widgets/tiles.dart';
 
-enum CollectionKind { album, artist, liked, allSongs }
+enum CollectionKind { album, artist, liked, allSongs, youtube }
 
-/// Trang chi tiết dùng chung cho album, nghệ sĩ, bài đã thích, tất cả bài.
+/// Trang chi tiết dùng chung cho album, nghệ sĩ, bài đã thích, tất cả bài,
+/// playlist YouTube.
 class CollectionScreen extends StatelessWidget {
   const CollectionScreen({
     super.key,
@@ -22,6 +24,7 @@ class CollectionScreen extends StatelessWidget {
     required this.songsOf,
     this.albumId = 0,
     this.seed = 0,
+    this.youTubePlaylistId,
   });
 
   final String queueId;
@@ -35,21 +38,30 @@ class CollectionScreen extends StatelessWidget {
   final int albumId;
   final int seed;
 
+  /// Với [CollectionKind.youtube]: bài lấy từ playlist này, không dùng
+  /// [songsOf].
+  final String? youTubePlaylistId;
+
   @override
   Widget build(BuildContext context) {
     final scope = AppScope.of(context);
     final library = scope.library;
+    final youtube = scope.youtube;
     final player = scope.player;
     final padding = MediaQuery.paddingOf(context);
+    final ytId = youTubePlaylistId;
     final color = kind == CollectionKind.liked
         ? AppColors.likedStart
         : colorForSeed(seed);
 
     return Scaffold(
       body: ListenableBuilder(
-        listenable: Listenable.merge([library, player]),
+        listenable: Listenable.merge([library, youtube, player]),
         builder: (context, _) {
-          final songs = songsOf(library);
+          final ytPlaylist = ytId == null ? null : youtube.playlistById(ytId);
+          final songs = ytId == null
+              ? songsOf(library)
+              : (ytPlaylist?.tracks ?? const <Song>[]);
           final currentId = player.current?.id;
           final isActive = player.queueId == queueId && player.current != null;
 
@@ -65,6 +77,10 @@ class CollectionScreen extends StatelessWidget {
               SliverAppBar(
                 pinned: true,
                 expandedHeight: 330,
+                actions: [
+                  if (ytPlaylist != null)
+                    _YouTubeMenu(playlist: ytPlaylist, busy: youtube.busy),
+                ],
                 backgroundColor:
                     Color.lerp(color, AppColors.background, 0.55),
                 flexibleSpace: FlexibleSpaceBar(
@@ -98,7 +114,11 @@ class CollectionScreen extends StatelessWidget {
                         bottom: 56,
                       ),
                       child: Center(
-                        child: _HeaderArt(kind: kind, albumId: albumId),
+                        child: _HeaderArt(
+                          kind: kind,
+                          albumId: albumId,
+                          url: ytPlaylist?.coverUrl,
+                        ),
                       ),
                     ),
                   ),
@@ -122,7 +142,8 @@ class CollectionScreen extends StatelessWidget {
                             const SizedBox(height: AppSpacing.xs),
                             Text(
                               '${songs.length} bài hát • '
-                              '${formatTotal(totalDuration(songs))}',
+                              '${formatTotal(totalDuration(songs))}'
+                              '${_downloadSummary(youtube, songs)}',
                               style: AppText.caption,
                             ),
                           ],
@@ -184,12 +205,23 @@ class CollectionScreen extends StatelessWidget {
                       leadingNumber: kind == CollectionKind.album
                           ? (song.track > 0 ? song.track : i + 1)
                           : null,
+                      status: song.isYouTube
+                          ? _DownloadStatus(song: song, youtube: youtube)
+                          : null,
                       onTap: () => player.playSongs(
                         songs,
                         index: i,
                         queueId: queueId,
                         title: title,
                       ),
+                      onLongPress: song.isYouTube
+                          ? () => _trackActions(
+                                context,
+                                youtube,
+                                ytPlaylist,
+                                song,
+                              )
+                          : null,
                     );
                   },
                 ),
@@ -204,11 +236,243 @@ class CollectionScreen extends StatelessWidget {
   }
 }
 
+String _downloadSummary(YouTubeLibrary youtube, List<Song> songs) {
+  if (!songs.any((s) => s.isYouTube)) return '';
+  final done = youtube.downloadedCount(songs);
+  final queued = youtube.queuedCount(songs);
+  if (queued > 0) return ' • đang tải ($done/${songs.length})';
+  if (done == 0) return '';
+  return done == songs.length ? ' • đã tải hết' : ' • $done đã tải';
+}
+
+/// Biểu tượng cuối dòng của bài YouTube: đã tải / đang tải / đang chờ.
+class _DownloadStatus extends StatelessWidget {
+  const _DownloadStatus({required this.song, required this.youtube});
+
+  final Song song;
+  final YouTubeLibrary youtube;
+
+  @override
+  Widget build(BuildContext context) {
+    if (youtube.isDownloaded(song)) {
+      return const Icon(
+        Icons.download_done,
+        size: 18,
+        color: AppColors.accent,
+      );
+    }
+    if (youtube.downloadingId == song.videoId) {
+      return ValueListenableBuilder<double>(
+        valueListenable: youtube.downloadProgress,
+        builder: (context, value, _) => SizedBox.square(
+          dimension: 16,
+          child: CircularProgressIndicator(
+            value: value <= 0 ? null : value,
+            strokeWidth: 2,
+            color: AppColors.accent,
+            backgroundColor: AppColors.surfaceHigher,
+          ),
+        ),
+      );
+    }
+    if (youtube.isQueued(song)) {
+      return const Icon(
+        Icons.schedule,
+        size: 18,
+        color: AppColors.textTertiary,
+      );
+    }
+    return const SizedBox.shrink();
+  }
+}
+
+/// Nhấn giữ một bài YouTube: tải về / xoá bản tải / gỡ khỏi danh sách.
+Future<void> _trackActions(
+  BuildContext context,
+  YouTubeLibrary youtube,
+  YtPlaylist? playlist,
+  Song song,
+) async {
+  final downloaded = youtube.isDownloaded(song);
+  final queued = youtube.isQueued(song);
+
+  final action = await showModalBottomSheet<String>(
+    context: context,
+    backgroundColor: AppColors.surfaceHigh,
+    builder: (context) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(
+            title: Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle: Text(song.artist, style: AppText.secondary),
+          ),
+          if (downloaded)
+            ListTile(
+              leading: const Icon(Icons.delete_outline),
+              title: const Text('Xoá bản đã tải'),
+              subtitle: const Text(
+                'Bài vẫn trong danh sách, nghe online khi có mạng',
+                style: AppText.caption,
+              ),
+              onTap: () => Navigator.pop(context, 'delete'),
+            )
+          else if (queued)
+            ListTile(
+              leading: const Icon(Icons.close),
+              title: const Text('Huỷ tải'),
+              onTap: () => Navigator.pop(context, 'cancel'),
+            )
+          else
+            ListTile(
+              leading: const Icon(Icons.download),
+              title: const Text('Tải về để nghe offline'),
+              onTap: () => Navigator.pop(context, 'download'),
+            ),
+          if (playlist != null)
+            ListTile(
+              leading: const Icon(Icons.remove_circle_outline),
+              title: const Text('Gỡ khỏi danh sách này'),
+              subtitle: playlist.isSingles
+                  ? null
+                  : const Text(
+                      'Lần "Làm mới" sau bài sẽ quay lại nếu vẫn còn trên YouTube',
+                      style: AppText.caption,
+                    ),
+              onTap: () => Navigator.pop(context, 'remove'),
+            ),
+        ],
+      ),
+    ),
+  );
+
+  switch (action) {
+    case 'download':
+      youtube.download([song]);
+    case 'cancel':
+      youtube.cancelDownloads([song]);
+    case 'delete':
+      await youtube.deleteDownloads([song]);
+    case 'remove':
+      await youtube.removeTrack(playlist!.id, song.id);
+  }
+}
+
+/// Nút ⋮ của playlist YouTube: làm mới từ YouTube, gỡ khỏi thư viện.
+class _YouTubeMenu extends StatelessWidget {
+  const _YouTubeMenu({required this.playlist, required this.busy});
+
+  final YtPlaylist playlist;
+  final bool busy;
+
+  @override
+  Widget build(BuildContext context) {
+    if (busy) {
+      return const Padding(
+        padding: EdgeInsets.all(14),
+        child: SizedBox.square(
+          dimension: 20,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+      );
+    }
+    return PopupMenuButton<String>(
+      icon: const Icon(Icons.more_vert),
+      color: AppColors.surfaceHigh,
+      onSelected: (value) => _onSelected(context, value),
+      itemBuilder: (_) {
+        final youtube = AppScope.of(context).youtube;
+        final tracks = playlist.tracks;
+        final done = youtube.downloadedCount(tracks);
+        final queued = youtube.queuedCount(tracks);
+        final remaining = tracks.length - done - queued;
+        return [
+          if (remaining > 0)
+            PopupMenuItem(
+              value: 'download',
+              child: Text(
+                done == 0
+                    ? 'Tải cả danh sách (${tracks.length} bài)'
+                    : 'Tải nốt $remaining bài còn lại',
+                style: AppText.body,
+              ),
+            ),
+          if (queued > 0)
+            const PopupMenuItem(
+              value: 'cancel',
+              child: Text('Dừng tải', style: AppText.body),
+            ),
+          if (done > 0)
+            PopupMenuItem(
+              value: 'delete_files',
+              child: Text('Xoá $done bản đã tải', style: AppText.body),
+            ),
+          if (!playlist.isSingles)
+            const PopupMenuItem(
+              value: 'refresh',
+              child: Text('Làm mới từ YouTube', style: AppText.body),
+            ),
+          const PopupMenuItem(
+            value: 'remove',
+            child: Text('Gỡ khỏi thư viện', style: AppText.body),
+          ),
+        ];
+      },
+    );
+  }
+
+  Future<void> _onSelected(BuildContext context, String value) async {
+    final youtube = AppScope.of(context).youtube;
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+
+    switch (value) {
+      case 'download':
+        final added = youtube.download(playlist.tracks);
+        messenger.showSnackBar(
+          SnackBar(content: Text('Đang tải $added bài về máy...')),
+        );
+        return;
+      case 'cancel':
+        youtube.cancelDownloads(playlist.tracks);
+        return;
+      case 'delete_files':
+        await youtube.deleteDownloads(playlist.tracks);
+        messenger.showSnackBar(
+          const SnackBar(content: Text('Đã xoá bản tải, vẫn nghe online được')),
+        );
+        return;
+    }
+
+    if (value == 'remove') {
+      navigator.pop();
+      // Bản tải của bài không còn ở playlist nào khác cũng bị xoá theo.
+      await youtube.removePlaylist(playlist.id);
+      messenger.showSnackBar(
+        SnackBar(content: Text('Đã gỡ "${playlist.title}"')),
+      );
+      return;
+    }
+
+    try {
+      final count = await youtube.refresh(playlist.id);
+      messenger.showSnackBar(
+        SnackBar(content: Text('Đã cập nhật: $count bài')),
+      );
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(content: Text(youTubeErrorText(e))),
+      );
+    }
+  }
+}
+
 class _HeaderArt extends StatelessWidget {
-  const _HeaderArt({required this.kind, required this.albumId});
+  const _HeaderArt({required this.kind, required this.albumId, this.url});
 
   final CollectionKind kind;
   final int albumId;
+  final String? url;
 
   static const double _size = 200;
 
@@ -222,6 +486,9 @@ class _HeaderArt extends StatelessWidget {
       CollectionKind.liked => const LikedArtwork(size: _size),
       CollectionKind.allSongs =>
         const IconArtwork(size: _size, icon: Icons.library_music),
+      CollectionKind.youtube => url == null
+          ? const IconArtwork(size: _size, icon: Icons.smart_display)
+          : Artwork(albumId: 0, url: url, size: _size, highRes: true),
     };
 
     return DecoratedBox(

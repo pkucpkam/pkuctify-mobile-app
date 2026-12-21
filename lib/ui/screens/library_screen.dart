@@ -1,21 +1,24 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../app_scope.dart';
 import '../../data/media_library.dart';
+import '../../data/youtube_library.dart';
 import '../../theme/app_theme.dart';
 import '../navigation.dart';
 import '../widgets/artwork.dart';
 import '../widgets/buttons.dart';
 import '../widgets/tiles.dart';
 
-enum _Filter { songs, albums, artists }
+enum _Filter { songs, albums, artists, youtube }
 
 extension on _Filter {
   String get label => switch (this) {
         _Filter.songs => 'Bài hát',
         _Filter.albums => 'Album',
         _Filter.artists => 'Nghệ sĩ',
+        _Filter.youtube => 'YouTube',
       };
 }
 
@@ -33,11 +36,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
   Widget build(BuildContext context) {
     final scope = AppScope.of(context);
     final library = scope.library;
+    final youtube = scope.youtube;
     final player = scope.player;
     final padding = MediaQuery.paddingOf(context);
 
     return ListenableBuilder(
-      listenable: Listenable.merge([library, player]),
+      listenable: Listenable.merge([library, youtube, player]),
       builder: (context, _) {
         return CustomScrollView(
           slivers: [
@@ -65,6 +69,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     const SizedBox(width: AppSpacing.md),
                     const Expanded(
                       child: Text('Thư viện', style: AppText.display),
+                    ),
+                    IconButton(
+                      tooltip: 'Thêm link YouTube',
+                      onPressed: youtube.busy
+                          ? null
+                          : () => _addYouTube(context, youtube),
+                      icon: const Icon(Icons.add_link),
                     ),
                     IconButton(
                       tooltip: 'Quét lại thư viện',
@@ -96,7 +107,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               ),
             ),
             SliverToBoxAdapter(child: _filterBar()),
-            ..._content(context, library),
+            ..._content(context, library, youtube),
             SliverToBoxAdapter(
               child: SizedBox(height: padding.bottom + AppSpacing.xl),
             ),
@@ -104,6 +115,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
         );
       },
     );
+  }
+
+  static String _downloaded(YouTubeLibrary youtube, YtPlaylist playlist) {
+    final done = youtube.downloadedCount(playlist.tracks);
+    if (done == 0) return '';
+    return done == playlist.tracks.length ? ' • đã tải hết' : ' • $done đã tải';
   }
 
   static String _folderName(String path) =>
@@ -164,6 +181,51 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
+  /// Hộp thoại dán link video / playlist YouTube.
+  Future<void> _addYouTube(BuildContext context, YouTubeLibrary youtube) async {
+    final messenger = ScaffoldMessenger.of(context);
+
+    // Vừa copy link trên YouTube thì điền sẵn luôn.
+    var initial = '';
+    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = clip?.text?.trim() ?? '';
+    if (text.contains('youtu')) initial = text;
+    if (!context.mounted) return;
+
+    final link = await showDialog<String>(
+      context: context,
+      builder: (context) => _YouTubeLinkDialog(initial: initial),
+    );
+    if (link == null || link.trim().isEmpty) return;
+
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('Đang đọc link YouTube...'),
+          duration: Duration(minutes: 1),
+        ),
+      );
+    try {
+      final result = await youtube.addLink(link);
+      final message = switch (result.kind) {
+        YtImportKind.playlist =>
+          'Đã thêm "${result.title}" (${result.count} bài)',
+        YtImportKind.video => result.count == 0
+            ? 'Bài này đã có trong "${YouTubeLibrary.singlesTitle}"'
+            : 'Đã thêm "${result.title}" vào "${YouTubeLibrary.singlesTitle}"',
+      };
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(message)));
+      if (mounted) setState(() => _filter = _Filter.youtube);
+    } catch (e) {
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(youTubeErrorText(e))));
+    }
+  }
+
   Widget _filterBar() {
     return SizedBox(
       height: 52,
@@ -207,8 +269,27 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
-  List<Widget> _content(BuildContext context, MediaLibrary library) {
+  List<Widget> _content(
+    BuildContext context,
+    MediaLibrary library,
+    YouTubeLibrary youtube,
+  ) {
     final player = AppScope.of(context).player;
+    final ytLists = youtube.playlists;
+
+    Widget youTubeRow(int i) {
+      final playlist = ytLists[i];
+      final cover = playlist.coverUrl;
+      return CollectionRow(
+        leading: cover == null
+            ? const IconArtwork(size: 56, icon: Icons.smart_display)
+            : Artwork(albumId: 0, url: cover, size: 56),
+        title: playlist.title,
+        subtitle: 'YouTube • ${playlist.tracks.length} bài'
+            '${_downloaded(youtube, playlist)}',
+        onTap: () => openYouTubePlaylist(context, playlist),
+      );
+    }
 
     Widget albumRow(int i) {
       final album = library.albums[i];
@@ -239,7 +320,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
         final albumCount = library.albums.length;
         return [
           SliverList.builder(
-            itemCount: 2 + albumCount + library.artists.length,
+            itemCount:
+                2 + ytLists.length + albumCount + library.artists.length,
             itemBuilder: (context, i) {
               if (i == 0) {
                 return CollectionRow(
@@ -260,7 +342,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   onTap: () => openAllSongs(context),
                 );
               }
-              final k = i - 2;
+              var k = i - 2;
+              if (k < ytLists.length) return youTubeRow(k);
+              k -= ytLists.length;
               return k < albumCount ? albumRow(k) : artistRow(k - albumCount);
             },
           ),
@@ -325,6 +409,87 @@ class _LibraryScreenState extends State<LibraryScreen> {
             itemBuilder: (context, i) => artistRow(i),
           ),
         ];
+      case _Filter.youtube:
+        if (ytLists.isEmpty) {
+          return [
+            const SliverToBoxAdapter(
+              child: Padding(
+                padding: EdgeInsets.all(32),
+                child: Text(
+                  'Bấm nút 🔗 ở trên rồi dán link video hoặc playlist '
+                  'YouTube. Nhạc YouTube cần internet để nghe.',
+                  textAlign: TextAlign.center,
+                  style: AppText.secondary,
+                ),
+              ),
+            ),
+          ];
+        }
+        return [
+          SliverList.builder(
+            itemCount: ytLists.length,
+            itemBuilder: (context, i) => youTubeRow(i),
+          ),
+        ];
     }
+  }
+}
+
+class _YouTubeLinkDialog extends StatefulWidget {
+  const _YouTubeLinkDialog({required this.initial});
+
+  final String initial;
+
+  @override
+  State<_YouTubeLinkDialog> createState() => _YouTubeLinkDialogState();
+}
+
+class _YouTubeLinkDialogState extends State<_YouTubeLinkDialog> {
+  late final _controller = TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppColors.surfaceHigh,
+      title: const Text('Thêm từ YouTube', style: AppText.title),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextField(
+            controller: _controller,
+            autofocus: widget.initial.isEmpty,
+            keyboardType: TextInputType.url,
+            style: AppText.body,
+            decoration: const InputDecoration(
+              hintText: 'https://youtube.com/playlist?list=...',
+            ),
+            onSubmitted: (value) => Navigator.pop(context, value),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          const Text(
+            'Nhận link video lẻ hoặc playlist (cả YouTube Music). '
+            'Playlist phải để Công khai hoặc Không công khai.',
+            style: AppText.caption,
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Huỷ'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context, _controller.text),
+          child: const Text('Thêm'),
+        ),
+      ],
+    );
   }
 }

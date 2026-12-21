@@ -88,8 +88,8 @@ class NowPlayingScreen extends StatelessWidget {
                                   ),
                                 ],
                               ),
-                              child: Artwork(
-                                albumId: song.albumId,
+                              child: Artwork.song(
+                                song,
                                 size: size,
                                 radius: AppRadius.md,
                                 highRes: true,

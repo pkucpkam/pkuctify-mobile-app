@@ -12,12 +12,16 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
-    <!-- App hoàn toàn offline: KHÔNG khai báo quyền INTERNET. -->
+    <!-- Chỉ dùng cho playlist YouTube. Nhạc trong máy vẫn phát hoàn toàn offline. -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:label="Pkuctify"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:usesCleartextTraffic="true">
+        <!-- usesCleartextTraffic: just_audio phát luồng YouTube qua một proxy
+             cục bộ http://127.0.0.1 trong app. Kết nối ra ngoài vẫn là HTTPS. -->
 
         <!-- MainActivity kế thừa com.ryanheise.audioservice.AudioServiceActivity -->
         <activity

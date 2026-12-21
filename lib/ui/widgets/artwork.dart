@@ -1,8 +1,10 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
 import '../../data/artwork_cache.dart';
+import '../../data/models.dart';
 import '../../theme/app_theme.dart';
 
 /// Ảnh bìa album. Ảnh được giải mã đúng kích thước hiển thị (cacheWidth)
@@ -15,9 +17,39 @@ class Artwork extends StatefulWidget {
     this.radius = AppRadius.sm,
     this.circle = false,
     this.highRes = false,
+    this.url,
+    this.file,
   });
 
+  /// Tìm ảnh bìa đã lưu trong máy cho một bài (bài YouTube đã tải về).
+  /// Gán trong main().
+  static String? Function(Song song) localArtFor = (_) => null;
+
+  /// Ảnh bìa của một bài: bài YouTube lấy ảnh qua mạng, bài trong máy lấy
+  /// theo album.
+  Artwork.song(
+    Song song, {
+    Key? key,
+    required double size,
+    double radius = AppRadius.sm,
+    bool highRes = false,
+  }) : this(
+          key: key,
+          albumId: song.albumId,
+          url: song.artUrl,
+          file: localArtFor(song),
+          size: size,
+          radius: radius,
+          highRes: highRes,
+        );
+
   final int albumId;
+
+  /// Nếu có: tải ảnh từ URL (ảnh thumbnail YouTube) thay vì từ MediaStore.
+  final String? url;
+
+  /// Nếu có: ảnh trong máy, ưu tiên hơn [url].
+  final String? file;
   final double size;
   final double radius;
   final bool circle;
@@ -44,12 +76,15 @@ class _ArtworkState extends State<Artwork> {
   void didUpdateWidget(Artwork oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.albumId != widget.albumId ||
+        oldWidget.url != widget.url ||
+        oldWidget.file != widget.file ||
         oldWidget.highRes != widget.highRes) {
       _resolve();
     }
   }
 
   void _resolve() {
+    if (widget.url != null || widget.file != null) return;
     final cache = ArtworkCache.instance;
     final albumId = widget.albumId;
     final bucket = _bucket;
@@ -69,8 +104,36 @@ class _ArtworkState extends State<Artwork> {
     final size = widget.size;
     final pixels = (size * MediaQuery.devicePixelRatioOf(context)).round();
     final bytes = _bytes;
+    final url = widget.url;
+    final file = widget.file;
 
-    final Widget image = bytes == null
+    final Widget image = file != null
+        ? Image.file(
+            File(file),
+            width: size,
+            height: size,
+            fit: BoxFit.cover,
+            cacheWidth: pixels,
+            gaplessPlayback: true,
+            filterQuality: FilterQuality.medium,
+            errorBuilder: (context, error, stack) => _Placeholder(size: size),
+          )
+        : url != null
+        ? Image.network(
+            url,
+            width: size,
+            height: size,
+            // Thumbnail YouTube là 16:9, cắt giữa thành ô vuông.
+            fit: BoxFit.cover,
+            cacheWidth: pixels,
+            gaplessPlayback: true,
+            filterQuality: FilterQuality.medium,
+            // Offline hoặc đang tải: hiện ô giữ chỗ như bài không có ảnh.
+            frameBuilder: (context, child, frame, sync) =>
+                frame == null && !sync ? _Placeholder(size: size) : child,
+            errorBuilder: (context, error, stack) => _Placeholder(size: size),
+          )
+        : bytes == null
         ? _Placeholder(size: size)
         : Image.memory(
             bytes,

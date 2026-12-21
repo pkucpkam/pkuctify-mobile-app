@@ -4,7 +4,9 @@ import 'package:just_audio_background/just_audio_background.dart';
 
 import 'app.dart';
 import 'data/media_library.dart';
+import 'data/youtube_library.dart';
 import 'player/player_controller.dart';
+import 'ui/widgets/artwork.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -25,6 +27,15 @@ Future<void> main() async {
   ));
 
   final library = MediaLibrary();
-  final player = PlayerController(library);
-  runApp(PkuctifyApp(library: library, player: player));
+  // Chỉ đọc một file JSON nhỏ trong máy, không đụng tới mạng.
+  final youtube = YouTubeLibrary();
+  await youtube.load();
+  library
+    ..extraSongs = (() => youtube.allSongs)
+    ..extraSongById = youtube.songById;
+  // Bài YouTube đã tải: dùng ảnh bìa đã lưu để offline vẫn có ảnh.
+  Artwork.localArtFor = (song) => song.isYouTube ? youtube.artFileFor(song) : null;
+
+  final player = PlayerController(library, youtube);
+  runApp(PkuctifyApp(library: library, youtube: youtube, player: player));
 }

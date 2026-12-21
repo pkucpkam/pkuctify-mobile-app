@@ -2,14 +2,21 @@ import 'package:flutter/material.dart';
 
 import 'app_scope.dart';
 import 'data/media_library.dart';
+import 'data/youtube_library.dart';
 import 'player/player_controller.dart';
 import 'theme/app_theme.dart';
 import 'ui/shell.dart';
 
 class PkuctifyApp extends StatefulWidget {
-  const PkuctifyApp({super.key, required this.library, required this.player});
+  const PkuctifyApp({
+    super.key,
+    required this.library,
+    required this.youtube,
+    required this.player,
+  });
 
   final MediaLibrary library;
+  final YouTubeLibrary youtube;
   final PlayerController player;
 
   @override
@@ -17,10 +24,17 @@ class PkuctifyApp extends StatefulWidget {
 }
 
 class _PkuctifyAppState extends State<PkuctifyApp> with WidgetsBindingObserver {
+  final _messenger = GlobalKey<ScaffoldMessengerState>();
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    void notice(String message) => _messenger.currentState
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+    widget.player.onNotice = notice;
+    widget.youtube.onNotice = notice;
     widget.library.load();
   }
 
@@ -47,6 +61,7 @@ class _PkuctifyAppState extends State<PkuctifyApp> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     widget.player.dispose();
+    widget.youtube.dispose();
     widget.library.dispose();
     super.dispose();
   }
@@ -55,9 +70,11 @@ class _PkuctifyAppState extends State<PkuctifyApp> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     return AppScope(
       library: widget.library,
+      youtube: widget.youtube,
       player: widget.player,
       child: MaterialApp(
         title: 'Pkuctify',
+        scaffoldMessengerKey: _messenger,
         debugShowCheckedModeBanner: false,
         theme: AppTheme.dark,
         home: const Shell(),

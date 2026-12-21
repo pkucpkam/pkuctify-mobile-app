@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../data/models.dart';
+import '../data/youtube_library.dart';
 import 'screens/collection_screen.dart';
 
 /// Mở trang trong tab hiện tại (thanh phát nhỏ + thanh điều hướng vẫn giữ).
@@ -56,5 +57,21 @@ Future<void> openAllSongs(BuildContext context) => _push(
         kind: CollectionKind.allSongs,
         seed: 7,
         songsOf: (library) => library.songs,
+      ),
+    );
+
+Future<void> openYouTubePlaylist(BuildContext context, YtPlaylist playlist) =>
+    _push(
+      context,
+      CollectionScreen(
+        queueId: 'yt:${playlist.id}',
+        title: playlist.title,
+        subtitle: playlist.isSingles
+            ? 'YouTube • nhấn giữ một bài để gỡ'
+            : 'Playlist YouTube${playlist.author.isEmpty ? '' : ' • ${playlist.author}'}',
+        kind: CollectionKind.youtube,
+        youTubePlaylistId: playlist.id,
+        seed: playlist.id.hashCode,
+        songsOf: (_) => const [],
       ),
     );
