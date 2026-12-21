@@ -474,8 +474,9 @@ class _YouTubeLinkDialogState extends State<_YouTubeLinkDialog> {
           ),
           const SizedBox(height: AppSpacing.md),
           const Text(
-            'Nhận link video lẻ hoặc playlist (cả YouTube Music). '
-            'Playlist phải để Công khai hoặc Không công khai.',
+            'Nhận link video lẻ, playlist (cả YouTube Music) và Mix đề xuất. '
+            'Link video đang mở trong Mix/playlist sẽ thêm cả danh sách; '
+            'muốn thêm 1 bài thì xoá phần "&list=..." đi.',
             style: AppText.caption,
           ),
         ],

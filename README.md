@@ -63,8 +63,13 @@ flutter build apk --release --split-per-abi
   (bị xoá, chặn vùng) thì tự chuyển bài; lỗi liền 3 bài thì dừng và báo kiểm
   tra mạng.
 - **Giới hạn:** playlist phải để *Công khai* hoặc *Không công khai*. Riêng tư,
-  "Video đã thích" và "Xem sau" không đọc được. Mix/Radio (`list=RD...`) chỉ
-  lấy video đang mở.
+  "Video đã thích" và "Xem sau" không đọc được. Mix/Radio (`list=RD...`) lấy
+  được khoảng 25–50 bài YouTube đang đề xuất. Link `watch?v=...&list=...` thêm
+  cả danh sách; muốn thêm một bài thì xoá phần `&list=...`.
+- **Khi phát online:** app để youtube_explode tải luồng vào bộ đệm tạm, vừa tải
+  vừa phát. Client nào bị YouTube chặn thì tự thử client khác (mặc định →
+  androidVr → ios → tv). Lỗi thì app hiện lý do thật (403, YouTube đòi xác minh
+  bot...).
 - Dùng [`youtube_explode_dart`](https://pub.dev/packages/youtube_explode_dart).
   Khi YouTube đổi cách hoạt động mà phát không được nữa, thường chỉ cần nâng
   phiên bản gói này lên.

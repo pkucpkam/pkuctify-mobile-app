@@ -124,13 +124,16 @@ class PlayerController extends ChangeNotifier {
     final song = current;
     if (song == null || !_needsNetwork(song)) return;
     _skipStreak++;
+    // Lý do thật (403, YouTube đòi xác minh...) để biết đường sửa.
+    final cause = _youtube.lastStreamError;
+    final reason = cause == null ? '' : ': ${youTubeErrorText(cause)}';
     if (_skipStreak >= 3 || !player.hasNext) {
       _skipStreak = 0;
       await player.pause();
-      onNotice('Không phát được nhạc YouTube. Kiểm tra kết nối mạng.');
+      onNotice('Không phát được nhạc YouTube$reason');
       return;
     }
-    onNotice('Bỏ qua "${song.title}" (không phát được)');
+    onNotice('Bỏ qua "${song.title}"$reason');
     await player.seekToNext();
     unawaited(player.play());
   }

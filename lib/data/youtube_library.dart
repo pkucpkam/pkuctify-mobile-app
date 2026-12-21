@@ -68,7 +68,7 @@ class YtImportResult {
 ///
 /// Chỉ lưu thông tin bài (video ID, tên, kênh, ảnh) xuống file. URL luồng
 /// audio thì hết hạn sau vài giờ nên KHÔNG lưu, mà lấy lúc sắp phát
-/// (xem [audioStream]).
+/// (xem [openForPlayback]).
 ///
 /// Bản tải về nằm ở `<thư mục riêng của app>/youtube/<videoId>.m4a` (kèm
 /// `<videoId>.jpg` làm ảnh bìa). Không cần quyền ghi bộ nhớ; gỡ app thì mất.
@@ -152,10 +152,11 @@ class YouTubeLibrary extends ChangeNotifier {
 
   // --------------------------------------------------------------- Import
 
-  /// Nhận link video, link playlist (youtube.com, youtu.be, music.youtube.com).
+  /// Nhận link video, link playlist (youtube.com, youtu.be, music.youtube.com)
+  /// và Mix / danh sách đề xuất (list=RD...).
   ///
-  /// Link `watch?v=...&list=...` được coi là playlist, trừ Mix/Radio
-  /// (list=RD...) là danh sách tự sinh => chỉ lấy video đó.
+  /// Link `watch?v=...&list=...` được coi là playlist. Muốn thêm đúng một bài
+  /// thì bỏ phần `&list=...` đi.
   Future<YtImportResult> addLink(String link) async {
     // Link Shorts có đuôi "?si=..." thì bộ đọc ID không nhận, cắt đi.
     final text = link.trim().replaceFirstMapped(
@@ -166,9 +167,7 @@ class YouTubeLibrary extends ChangeNotifier {
     final videoId = VideoId.parseVideoId(text);
 
     return _run(() async {
-      if (listId != null && !(listId.startsWith('RD') && videoId != null)) {
-        return _importPlaylist(listId);
-      }
+      if (listId != null) return _importPlaylist(listId, seedVideoId: videoId);
       if (videoId != null) return _addSingle(videoId);
       throw const FormatException('Không phải link video hay playlist YouTube');
     });
@@ -178,9 +177,18 @@ class YouTubeLibrary extends ChangeNotifier {
   Future<int> refresh(String playlistId) => _run(() async {
         final playlist = playlistById(playlistId);
         if (playlist == null || playlist.isSingles) return 0;
-        final result = await _importPlaylist(playlistId);
+        final result = await _importPlaylist(
+          playlistId,
+          seedVideoId:
+              playlist.tracks.isEmpty ? null : playlist.tracks.first.videoId,
+        );
         return result.count;
       });
+
+  /// Mix / danh sách YouTube tự sinh (RD...), trừ playlist do YouTube Music
+  /// biên tập (RDCLAK...) vốn là playlist bình thường.
+  static bool _isMix(String listId) =>
+      listId.startsWith('RD') && !listId.startsWith('RDCLAK');
 
   Future<T> _run<T>(Future<T> Function() task) async {
     if (busy) throw StateError('Đang xử lý link khác');
@@ -194,45 +202,74 @@ class YouTubeLibrary extends ChangeNotifier {
     }
   }
 
-  Future<YtImportResult> _importPlaylist(String listId) async {
-    final meta = await _client.playlists.get(listId);
+  Future<YtImportResult> _importPlaylist(
+    String listId, {
+    String? seedVideoId,
+  }) async {
     final now = DateTime.now().millisecondsSinceEpoch;
-
+    String? title;
+    var author = '';
     final tracks = <Song>[];
     final seen = <String>{};
-    try {
-      await for (final v in _client.playlists.getVideos(meta.id)) {
-        if (seen.add(v.id.value)) tracks.add(_songFromVideo(v, now));
+
+    void addItems(Iterable<_PlaylistItem> items) {
+      for (final item in items) {
+        if (!seen.add(item.videoId)) continue;
+        tracks.add(_song(
+          videoId: item.videoId,
+          title: item.title,
+          author: item.author.isEmpty ? author : item.author,
+          duration: item.duration,
+          now: now,
+        ));
       }
-    } catch (e) {
-      if (_isNetworkError(e)) rethrow;
-      debugPrint('youtube_explode không đọc được playlist: $e');
     }
 
-    // YouTube đã đổi trang playlist sang dạng "lockupViewModel", bản
-    // youtube_explode_dart hiện tại đọc ra 0 bài mà không báo lỗi. Khi đó tự
-    // đọc qua API nội bộ của YouTube (hiểu cả dạng cũ lẫn mới).
-    if (tracks.isEmpty) {
-      for (final item in await _browsePlaylist(meta.id.value)) {
-        if (seen.add(item.videoId)) {
-          tracks.add(_song(
-            videoId: item.videoId,
-            title: item.title,
-            author: item.author.isEmpty ? meta.author : item.author,
-            duration: item.duration,
-            now: now,
-          ));
+    if (_isMix(listId)) {
+      // Mix không có trang playlist; đọc danh sách trong khung "Đang phát"
+      // của trang xem video. Mix dạng RD<videoId> tự suy ra video gốc.
+      final seed = seedVideoId ??
+          (listId.length == 13 ? listId.substring(2) : null);
+      if (seed == null) {
+        throw StateError(
+          'Mix này cần link có cả video, dạng watch?v=...&list=RD...',
+        );
+      }
+      final page = await _watchPlaylist(seed, listId);
+      title = page.title ?? 'Mix YouTube';
+      addItems(page.items);
+    } else {
+      // Thử thư viện trước. Thư viện có thể báo lỗi (một số playlist đề xuất
+      // bị nó tưởng là riêng tư) hoặc ra 0 bài (YouTube đã đổi trang playlist
+      // sang dạng "lockupViewModel"), khi đó tự đọc qua API nội bộ.
+      try {
+        final meta = await _client.playlists.get(listId);
+        title = meta.title;
+        author = meta.author;
+        await for (final v in _client.playlists.getVideos(meta.id)) {
+          if (seen.add(v.id.value)) tracks.add(_songFromVideo(v, now));
         }
+      } catch (e) {
+        if (_isNetworkError(e)) rethrow;
+        debugPrint('youtube_explode không đọc được playlist: $e');
+      }
+
+      if (tracks.isEmpty) {
+        final page = await _browsePlaylist(listId);
+        title ??= page.title;
+        addItems(page.items);
       }
     }
+
     if (tracks.isEmpty) {
       throw StateError(
-        'Không đọc được bài nào trong playlist này. Kiểm tra playlist có để '
-        'Công khai / Không công khai không.',
+        'Không đọc được bài nào trong danh sách này. Playlist riêng tư thì '
+        'phải chuyển sang Công khai / Không công khai.',
       );
     }
 
-    final id = meta.id.value;
+    final meta = (title: title ?? 'Playlist YouTube', author: author);
+    final id = listId;
     final existing = playlistById(id);
     if (existing != null) {
       existing
@@ -361,8 +398,9 @@ class YouTubeLibrary extends ChangeNotifier {
 
   /// Đọc toàn bộ bài của playlist bằng endpoint `browse` (giống trình duyệt),
   /// lần theo các trang tiếp (continuation) tới hết.
-  Future<List<_PlaylistItem>> _browsePlaylist(String listId) async {
+  Future<_PlaylistPage> _browsePlaylist(String listId) async {
     final items = <_PlaylistItem>[];
+    String? title;
     var body = <String, Object?>{
       'context': {'client': _webClient},
       'browseId': 'VL$listId',
@@ -370,29 +408,15 @@ class YouTubeLibrary extends ChangeNotifier {
 
     // Tối đa 60 trang (~6000 bài), tránh lặp vô hạn nếu YouTube trả về lạ.
     for (var page = 0; page < 60; page++) {
-      final res = await httpClient.post(
-        Uri.parse('https://www.youtube.com/youtubei/v1/browse?prettyPrint=false'),
-        headers: const {
-          'Content-Type': 'application/json',
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
-              'AppleWebKit/537.36 (KHTML, like Gecko) '
-              'Chrome/131.0.0.0 Safari/537.36',
-          'X-YouTube-Client-Name': '1',
-          'X-YouTube-Client-Version': '2.20251201.01.00',
-          'Origin': 'https://www.youtube.com',
-        },
-        body: jsonEncode(body),
-      );
-      if (res.statusCode != 200) {
-        throw http.ClientException(
-          'YouTube trả về lỗi ${res.statusCode}',
-          res.request?.url,
-        );
-      }
+      final json = await _innertube('browse', body);
+      title ??= _text(
+            _at(json, ['metadata', 'playlistMetadataRenderer', 'title']),
+          ) ??
+          _text(_at(json, ['microformat', 'microformatDataRenderer', 'title']));
 
       final before = items.length;
       String? next;
-      _walk(jsonDecode(utf8.decode(res.bodyBytes)), (key, value) {
+      _walk(json, (key, value) {
         switch (key) {
           case 'playlistVideoRenderer' || 'playlistPanelVideoRenderer':
             final item = _fromClassic(value);
@@ -416,7 +440,57 @@ class YouTubeLibrary extends ChangeNotifier {
         'continuation': token,
       };
     }
-    return items;
+    return _PlaylistPage(title, items);
+  }
+
+  /// Danh sách của Mix: khung "Đang phát" trên trang xem video (endpoint
+  /// `next`), mỗi bài là một playlistPanelVideoRenderer.
+  Future<_PlaylistPage> _watchPlaylist(String videoId, String listId) async {
+    final json = await _innertube('next', {
+      'context': {'client': _webClient},
+      'videoId': videoId,
+      'playlistId': listId,
+    });
+    final panel = _at(json, [
+      'contents',
+      'twoColumnWatchNextResults',
+      'playlist',
+      'playlist',
+    ]);
+    final items = <_PlaylistItem>[];
+    _walk(panel, (key, value) {
+      if (key == 'playlistPanelVideoRenderer') {
+        final item = _fromClassic(value);
+        if (item != null) items.add(item);
+      }
+    });
+    return _PlaylistPage(_text(_at(panel, ['title'])), items);
+  }
+
+  Future<Map<String, dynamic>> _innertube(
+    String endpoint,
+    Map<String, Object?> body,
+  ) async {
+    final res = await httpClient.post(
+      Uri.parse('https://www.youtube.com/youtubei/v1/$endpoint?prettyPrint=false'),
+      headers: const {
+        'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+            'AppleWebKit/537.36 (KHTML, like Gecko) '
+            'Chrome/131.0.0.0 Safari/537.36',
+        'X-YouTube-Client-Name': '1',
+        'X-YouTube-Client-Version': '2.20251201.01.00',
+        'Origin': 'https://www.youtube.com',
+      },
+      body: jsonEncode(body),
+    );
+    if (res.statusCode != 200) {
+      throw http.ClientException(
+        'YouTube trả về lỗi ${res.statusCode}',
+        res.request?.url,
+      );
+    }
+    return jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
   }
 
   /// Dạng cũ: playlistVideoRenderer.
@@ -532,31 +606,115 @@ class YouTubeLibrary extends ChangeNotifier {
 
   // ------------------------------------------------------- Luồng audio
 
-  final Map<String, _ResolvedStream> _streams = {};
+  /// Các bộ client YouTube thử lần lượt. null = để thư viện tự chọn
+  /// (androidSdkless, hỏng thì tv). YouTube hay chặn từng client một thời
+  /// gian, nên client này không trả dữ liệu thì thử client khác.
+  static final List<List<YoutubeApiClient>?> _clientSets = [
+    null,
+    [YoutubeApiClient.androidVr],
+    [YoutubeApiClient.ios],
+    [YoutubeApiClient.tv],
+  ];
 
-  /// URL luồng audio của video, có nhớ tạm. [fresh] = bỏ bản nhớ (khi URL
-  /// cũ bị YouTube từ chối).
-  Future<AudioStreamInfo> audioStream(String videoId, {bool fresh = false}) async {
-    final cached = _streams[videoId];
-    if (!fresh && cached != null && DateTime.now().isBefore(cached.expires)) {
-      return cached.info;
+  /// Lỗi gần nhất khi mở luồng, để báo cho người dùng.
+  Object? lastStreamError;
+
+  /// Mở luồng audio của video, chờ tới khi nhận được gói dữ liệu đầu tiên.
+  ///
+  /// Dữ liệu do chính youtube_explode tải (tự chia nhỏ, đúng kiểu header
+  /// của từng client, tự lấy URL mới khi bị 403), app không tự gọi URL.
+  Future<_AudioHandle> _openAudio(String videoId) async {
+    Object? lastError;
+    for (var i = 0; i < _clientSets.length; i++) {
+      final clients = _clientSets[i];
+      StreamIterator<List<int>>? iterator;
+      try {
+        final manifest = await _client.videos.streamsClient
+            .getManifest(videoId, ytClients: clients);
+        final audio = manifest.audioOnly;
+        if (audio.isEmpty) throw StateError('Không có luồng audio');
+        // Ưu tiên AAC (m4a): Android giải mã phần cứng, đỡ pin hơn Opus.
+        final aac = audio.where((s) => s.container == StreamContainer.mp4);
+        final info = (aac.isNotEmpty ? aac : audio).withHighestBitrate();
+
+        iterator = StreamIterator(_client.videos.streamsClient.get(info));
+        final hasData =
+            await iterator.moveNext().timeout(const Duration(seconds: 15));
+        if (!hasData) throw StateError('Luồng audio rỗng');
+        return _AudioHandle(info, iterator, iterator.current);
+      } catch (e) {
+        await iterator?.cancel();
+        if (e is SocketException) rethrow; // mất mạng, thử client khác vô ích
+        debugPrint('Bộ client #$i không mở được luồng $videoId: $e');
+        lastError = e;
+      }
     }
+    throw lastError ?? StateError('Không mở được luồng audio');
+  }
 
-    final manifest = await _client.videos.streamsClient.getManifest(videoId);
-    final audio = manifest.audioOnly;
-    if (audio.isEmpty) {
-      throw StateError('Video không có luồng audio phát được');
+  // ---------------------------------------------------- Bộ đệm khi phát
+
+  /// Bài đang/đã phát online gần đây: tải vào file tạm, vừa tải vừa phát.
+  final Map<String, CachedAudio> _cache = {};
+  final Map<String, Future<CachedAudio>> _opening = {};
+  Directory? _cacheDirectory;
+
+  /// Giữ tối đa chừng này bài trong bộ đệm (khoảng 60–80 MB).
+  static const _maxCached = 20;
+
+  Future<Directory> _cacheDir() async {
+    final cached = _cacheDirectory;
+    if (cached != null) return cached;
+    final base = await getTemporaryDirectory();
+    final dir = Directory('${base.path}/yt_play_cache');
+    // Mỗi lần mở app bắt đầu bộ đệm mới, khỏi phải nhớ file nào còn dùng.
+    if (await dir.exists()) await dir.delete(recursive: true);
+    await dir.create(recursive: true);
+    return _cacheDirectory = dir;
+  }
+
+  /// Bộ đệm của một bài: có sẵn thì dùng lại, chưa có thì bắt đầu tải.
+  Future<CachedAudio> openForPlayback(String videoId) {
+    final existing = _cache[videoId];
+    if (existing != null && existing.error == null) {
+      return Future.value(existing);
     }
-    // Ưu tiên AAC (m4a): Android giải mã phần cứng, đỡ pin hơn Opus/WebM.
-    final aac = audio.where((s) => s.container == StreamContainer.mp4);
-    final info = (aac.isNotEmpty ? aac : audio).withHighestBitrate();
-
-    // URL của YouTube sống khoảng 6 giờ, lấy dư ra cho an toàn.
-    _streams[videoId] = _ResolvedStream(
-      info,
-      DateTime.now().add(const Duration(hours: 4)),
+    return _opening[videoId] ??= _startCache(videoId).whenComplete(
+      () => _opening.remove(videoId),
     );
-    return info;
+  }
+
+  Future<CachedAudio> _startCache(String videoId) async {
+    final dir = await _cacheDir();
+    final _AudioHandle handle;
+    try {
+      handle = await _openAudio(videoId);
+    } catch (e) {
+      lastStreamError = e;
+      rethrow;
+    }
+    lastStreamError = null;
+
+    _evictCache();
+    final file = File('${dir.path}/$videoId');
+    final entry = CachedAudio._(
+      file,
+      handle.info.size.totalBytes,
+      handle.info.codec.mimeType,
+      handle.info.container == StreamContainer.mp4 ? 'm4a' : 'webm',
+    );
+    _cache[videoId] = entry;
+    unawaited(entry._fill(handle).catchError((Object e) {
+      lastStreamError = e;
+    }));
+    return entry;
+  }
+
+  void _evictCache() {
+    while (_cache.length >= _maxCached) {
+      final oldest = _cache.keys.first;
+      _cache.remove(oldest)?._dispose();
+    }
   }
 
   // ------------------------------------------------------------- Tải về
@@ -713,7 +871,7 @@ class YouTubeLibrary extends ChangeNotifier {
               break;
             }
           } else {
-            onNotice('Không tải được "${song.title}"');
+            onNotice('Không tải được "${song.title}": ${youTubeErrorText(e)}');
           }
         }
         _queue.remove(song.videoId);
@@ -736,14 +894,13 @@ class YouTubeLibrary extends ChangeNotifier {
     final dir = await _downloadDir();
     final id = song.videoId;
 
-    try {
-      await _downloadAudio(dir, id, fresh: false);
-    } on _Cancelled {
-      rethrow;
-    } catch (e) {
-      if (_isNetworkError(e) && e is! HttpException) rethrow;
-      // URL cũ bị YouTube từ chối: lấy URL mới rồi thử lại một lần.
-      await _downloadAudio(dir, id, fresh: true);
+    final cached = _cache[id];
+    if (cached != null && cached.complete) {
+      // Vừa nghe online xong: chép từ bộ đệm, khỏi tải lại.
+      final target = await cached.file.copy('${dir.path}/$id.${cached.extension}');
+      _files[id] = target.path;
+    } else {
+      await _downloadAudio(dir, id);
     }
 
     // Ảnh bìa (~15 KB) để lúc offline vẫn có ảnh. Lỗi thì thôi.
@@ -761,37 +918,40 @@ class YouTubeLibrary extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _downloadAudio(
-    Directory dir,
-    String id, {
-    required bool fresh,
-  }) async {
-    final info = await audioStream(id, fresh: fresh);
+  Future<void> _downloadAudio(Directory dir, String id) async {
+    final handle = await _openAudio(id);
+    final info = handle.info;
     final total = info.size.totalBytes;
     final ext = info.container == StreamContainer.mp4 ? 'm4a' : 'webm';
     final part = File('${dir.path}/$id.part');
-    final sink = part.openWrite();
+    final out = await part.open(mode: FileMode.write);
 
     var received = 0;
     var lastPercent = -1;
+    var chunk = handle.first;
     try {
-      // Thư viện tự chia nhỏ yêu cầu để YouTube không bóp băng thông.
-      await for (final chunk in _client.videos.streamsClient.get(info)) {
+      while (true) {
         if (_cancelCurrent) throw _Cancelled();
-        sink.add(chunk);
+        await out.writeFrom(chunk);
         received += chunk.length;
         final percent = total == 0 ? 0 : received * 100 ~/ total;
         if (percent != lastPercent) {
           lastPercent = percent;
           downloadProgress.value = percent / 100;
         }
+        final more = await handle.iterator
+            .moveNext()
+            .timeout(const Duration(seconds: 30));
+        if (!more) break;
+        chunk = handle.iterator.current;
       }
-      await sink.close();
+      await out.close();
       if (received < total) {
         throw const HttpException('Tải thiếu dữ liệu');
       }
     } catch (_) {
-      await sink.close().catchError((_) {});
+      await handle.iterator.cancel();
+      await out.close().catchError((_) {});
       if (await part.exists()) await part.delete();
       rethrow;
     }
@@ -833,11 +993,109 @@ class _PlaylistItem {
   final Duration? duration;
 }
 
-class _ResolvedStream {
-  _ResolvedStream(this.info, this.expires);
+class _PlaylistPage {
+  const _PlaylistPage(this.title, this.items);
+
+  final String? title;
+  final List<_PlaylistItem> items;
+}
+
+/// Luồng audio đã mở, kèm gói dữ liệu đầu tiên.
+class _AudioHandle {
+  _AudioHandle(this.info, this.iterator, this.first);
 
   final AudioStreamInfo info;
-  final DateTime expires;
+  final StreamIterator<List<int>> iterator;
+  final List<int> first;
+}
+
+/// Một bài đang được tải vào file tạm để phát. Đọc được ngay phần đã tải,
+/// phần chưa tới thì chờ.
+class CachedAudio {
+  CachedAudio._(this.file, this.totalBytes, this.mimeType, this.extension);
+
+  final File file;
+  final int totalBytes;
+  final String mimeType;
+  final String extension;
+
+  int _written = 0;
+  bool complete = false;
+  Object? error;
+  bool _disposed = false;
+  final List<Completer<void>> _waiters = [];
+
+  void _wake() {
+    for (final w in _waiters) {
+      if (!w.isCompleted) w.complete();
+    }
+    _waiters.clear();
+  }
+
+  Future<void> _fill(_AudioHandle handle) async {
+    final out = await file.open(mode: FileMode.write);
+    try {
+      var chunk = handle.first;
+      while (true) {
+        if (_disposed) break;
+        await out.writeFrom(chunk);
+        _written += chunk.length;
+        _wake();
+        final more = await handle.iterator
+            .moveNext()
+            .timeout(const Duration(seconds: 30));
+        if (!more) break;
+        chunk = handle.iterator.current;
+      }
+      complete = !_disposed && _written >= totalBytes;
+      if (!_disposed && !complete) {
+        throw const HttpException('Luồng audio bị ngắt giữa chừng');
+      }
+    } catch (e) {
+      error = e;
+      await handle.iterator.cancel();
+      rethrow;
+    } finally {
+      await out.close();
+      _wake();
+    }
+  }
+
+  /// Đọc byte [from, to) — phần nào chưa tải tới thì chờ.
+  Stream<List<int>> read(int from, int to) async* {
+    final input = await file.open();
+    try {
+      var pos = from;
+      while (pos < to) {
+        while (_written <= pos) {
+          final err = error;
+          if (err != null) throw err;
+          if (complete || _disposed) return;
+          final waiter = Completer<void>();
+          _waiters.add(waiter);
+          await waiter.future.timeout(
+            const Duration(seconds: 45),
+            onTimeout: () => throw TimeoutException('Mạng quá chậm'),
+          );
+        }
+        final end = to < _written ? to : _written;
+        final size = end - pos > 65536 ? 65536 : end - pos;
+        await input.setPosition(pos);
+        final bytes = await input.read(size);
+        if (bytes.isEmpty) return;
+        pos += bytes.length;
+        yield bytes;
+      }
+    } finally {
+      await input.close();
+    }
+  }
+
+  void _dispose() {
+    _disposed = true;
+    _wake();
+    file.delete().catchError((_) => file);
+  }
 }
 
 /// ID ổn định cho bài YouTube, luôn ÂM để không trùng ID bài trong máy
@@ -866,6 +1124,13 @@ String youTubeErrorText(Object error) {
     return 'Video không xem được (đã xoá, riêng tư hoặc bị chặn ở khu vực này)';
   }
   if (error is StateError) return error.message;
-  return 'Không đọc được link này. Playlist riêng tư cần chuyển sang '
-      '"Không công khai" trên YouTube.';
+  final text = error.toString();
+  if (text.contains('not a bot')) {
+    return 'YouTube đang chặn, đòi xác minh không phải bot. Thử lại sau hoặc '
+        'đổi mạng (Wi-Fi ↔ 4G).';
+  }
+  if (text.contains('403')) return 'YouTube từ chối luồng (403)';
+  // Lỗi lạ: hiện nguyên văn (cắt ngắn) để còn biết đường sửa.
+  final firstLine = text.split('\n').first;
+  return firstLine.length > 120 ? '${firstLine.substring(0, 120)}…' : firstLine;
 }
